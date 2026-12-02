@@ -111,10 +111,10 @@ struct HitState {
     regions: Vec<HitRegion>,
     input_regions: Vec<HitRegion>,
     window_passthrough: bool,
-    /// Advisory flag from the official frontend: it restricts interaction to
-    /// the reward buttons while a treasure chest is ready in game mode. The
-    /// XShape region is already derived from `regions`/`input_regions`, so the
-    /// flag is kept for diagnostics instead of applying a second shape.
+    /// Official 1.0.6 flag: while a treasure chest is ready in game mode the
+    /// frontend narrows `input_regions` to the reward buttons. The XShape must
+    /// follow that set even though `window_passthrough` stays false; otherwise
+    /// the full pet silhouette keeps swallowing clicks outside the buttons.
     chest_only_input: bool,
     force_ignore: bool,
     monitor_ignore: bool,
@@ -130,6 +130,20 @@ struct HitState {
 /// pet — and the flag is kept for bookkeeping only.
 fn ignores_input(hit: &HitState) -> bool {
     hit.monitor_ignore
+}
+
+/// The region set that drives the main window's XShape.
+///
+/// `input_regions` is the frontend's input-only set. It is authoritative when
+/// the window is passthrough or when the official 1.0.6 chest-only mode
+/// restricts interaction to the reward buttons; otherwise the full visual
+/// `regions` are used.
+fn active_input_regions(hit: &HitState) -> &[HitRegion] {
+    if hit.window_passthrough || hit.chest_only_input {
+        &hit.input_regions
+    } else {
+        &hit.regions
+    }
 }
 
 fn apply_hit_update(hit: &mut HitState, update: HitUpdate) -> (usize, usize) {
@@ -276,11 +290,7 @@ fn apply_main_input_shape(app: &AppHandle) -> Result<(), String> {
         } else if ignores_input(&hit) {
             (0, Vec::new())
         } else {
-            let regions = if hit.window_passthrough {
-                &hit.input_regions
-            } else {
-                &hit.regions
-            };
+            let regions = active_input_regions(&hit);
             let mode = 1;
             (
                 mode,
@@ -372,11 +382,7 @@ pub(crate) fn main_shape_covers(app: &AppHandle, css_x: f64, css_y: f64) -> bool
     if hit.swallow || hit.monitor_ignore {
         return false;
     }
-    let regions = if hit.window_passthrough {
-        &hit.input_regions
-    } else {
-        &hit.regions
-    };
+    let regions = active_input_regions(&hit);
     regions
         .iter()
         .any(|region| region.is_valid() && region.contains(css_x, css_y))
@@ -1675,6 +1681,51 @@ mod tests {
 
         hit.monitor_ignore = false;
         assert!(!ignores_input(&hit));
+    }
+
+    #[test]
+    fn chest_only_input_narrows_the_shape_to_input_regions() {
+        let region = |left: f64, width: f64| HitRegion {
+            left,
+            top: 0.0,
+            width,
+            height: 10.0,
+            member_id: None,
+        };
+        let mut hit = HitState {
+            regions: vec![region(0.0, 100.0)],
+            input_regions: vec![region(40.0, 20.0)],
+            ..HitState::default()
+        };
+
+        assert_eq!(active_input_regions(&hit)[0].left, 0.0);
+        assert_eq!(active_input_regions(&hit)[0].width, 100.0);
+
+        hit.chest_only_input = true;
+        assert_eq!(active_input_regions(&hit)[0].left, 40.0);
+        assert_eq!(active_input_regions(&hit)[0].width, 20.0);
+
+        // Passthrough keeps using the input-only set, and turning chest-only
+        // off must restore the full visual region.
+        hit.window_passthrough = true;
+        assert_eq!(active_input_regions(&hit)[0].left, 40.0);
+        hit.window_passthrough = false;
+        hit.chest_only_input = false;
+        assert_eq!(active_input_regions(&hit)[0].left, 0.0);
+    }
+
+    #[test]
+    fn hit_update_reads_chest_only_input_from_camel_case() {
+        let update: HitUpdate = serde_json::from_value(serde_json::json!({
+            "regions": [],
+            "inputRegions": [],
+            "updateNativeInput": false,
+            "windowPassthrough": false,
+            "chestOnlyInput": true
+        }))
+        .expect("camelCase HitUpdate payload");
+        assert!(update.chest_only_input);
+        assert!(!update.update_native_input);
     }
 
     #[test]
