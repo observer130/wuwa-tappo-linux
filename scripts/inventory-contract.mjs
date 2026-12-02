@@ -98,6 +98,7 @@ nativeEventContracts['cat-settings-opacity'] = { payload: object({ opacityPercen
 nativeEventContracts['cat-settings-pet-scale'] = { payload: object({ petScale: number }) };
 nativeEventContracts['cat-settings-locale'] = { payload: object({ locale: string }) };
 nativeEventContracts['cat-settings-random-emote-probability'] = { payload: object({ percent: number }) };
+nativeEventContracts['cat-settings-random-outfit'] = { payload: object({ randomCharacter: boolean, randomAccessory: boolean }) };
 for (const name of ['about-open', 'oss-notice-open', 'tray-quit', 'tray-restart', 'tray-toggle-pet-visibility', 'tray-toggle-window-passthrough', 'update-modal-open', 'cat-auth-login-success', 'cat-auth-logout', 'cat-panel-window-closed', 'cat-panel-request-login', 'cat-persist-clicks-before-exit', 'cat-persist-clicks-done', 'cat-disconnect-socket-before-exit', 'cat-disconnect-socket-done']) nativeEventContracts[name] = { payload: { type: 'undefined' } };
 
 function children(node) {
