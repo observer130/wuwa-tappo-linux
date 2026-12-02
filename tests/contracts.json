@@ -7156,7 +7156,7 @@
           }
         }
       },
-      "notes": "Regions are webview CSS pixels. memberId is numeric and must retain its type for strict room-member comparisons. chestOnlyInput is advisory: the native input shape is already derived from regions/inputRegions."
+      "notes": "Regions are webview CSS pixels. memberId is numeric and must retain its type for strict room-member comparisons. inputRegions is authoritative when windowPassthrough or chestOnlyInput is set; chestOnlyInput narrows it to the reward buttons while a chest is ready in game mode."
     },
     {
       "name": "set_main_skip_taskbar",

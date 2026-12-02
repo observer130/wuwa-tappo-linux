@@ -60,8 +60,8 @@ Wuwa Tappo Linux 由两半组成：**官方静态前端**和**重建的 Linux �
   - `regions`：需要接收鼠标的区域。
   - `input_regions`：联机时带 `memberId` 的角色命中区域。
   - `window_passthrough`：整窗穿透开关。
-  - `chest_only_input`：游戏模式中宝箱就绪时的提示标志；它不参与成形，实际可点击范围仍由 `regions` / `input_regions` 决定，原生层只记录到命中日志。
-- 原生后端把 `regions` / `input_regions` 的并集通过 XShape 设为 `ShapeInput`；`set_main_swallow_mouse(true)` 时临时扩成全窗口，`set_main_force_cursor_ignore(true)` 只记账、不清空区域（见「指针穿透与悬停」）。
+  - `chest_only_input`：游戏模式中宝箱就绪时，官方前端把 `input_regions` 收窄到奖励按钮；原生层据此让 XShape 跟随 `input_regions`，此时 `window_passthrough` 仍为 false。
+- 原生后端按状态选择 `regions` 或 `input_regions` 通过 XShape 设为 `ShapeInput`：`window_passthrough` 或 `chest_only_input` 为 true 时用 `input_regions`，否则用 `regions`；`set_main_swallow_mouse(true)` 时临时扩成全窗口，`set_main_force_cursor_ignore(true)` 只记账、不清空区域（见「指针穿透与悬停」）。
 - 辅助窗口的 `HitRegion` 以全局 CSS 坐标保存，原生鼠标事件落在面板/关于窗口上时不再转发给主窗口。
 - 主窗口、面板、登录、关于、OSS 声明等窗口统一使用透明原生表面；官方路由本身是圆角卡片，否则窗口默认白底会在圆角外露出矩形白边。
 
