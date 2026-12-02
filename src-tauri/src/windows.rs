@@ -111,6 +111,11 @@ struct HitState {
     regions: Vec<HitRegion>,
     input_regions: Vec<HitRegion>,
     window_passthrough: bool,
+    /// Advisory flag from the official frontend: it restricts interaction to
+    /// the reward buttons while a treasure chest is ready in game mode. The
+    /// XShape region is already derived from `regions`/`input_regions`, so the
+    /// flag is kept for diagnostics instead of applying a second shape.
+    chest_only_input: bool,
     force_ignore: bool,
     monitor_ignore: bool,
     swallow: bool,
@@ -133,6 +138,7 @@ fn apply_hit_update(hit: &mut HitState, update: HitUpdate) -> (usize, usize) {
         hit.input_regions = update.input_regions;
     }
     hit.window_passthrough = update.window_passthrough;
+    hit.chest_only_input = update.chest_only_input;
     // The first region sync after startup, or after a drag restored
     // passthrough, re-enables the interactive shape. Monitor switching has its
     // own latch, so this must not be confused with it.
@@ -150,6 +156,8 @@ struct HitUpdate {
     update_native_input: bool,
     #[serde(default)]
     window_passthrough: bool,
+    #[serde(default)]
+    chest_only_input: bool,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -1217,8 +1225,8 @@ pub fn dispatch(
                 .unwrap_or(false);
             if changed {
                 let message = format!(
-                    "[HIT] regions={} input_regions={} window_passthrough={}",
-                    counts.0, counts.1, hit.window_passthrough,
+                    "[HIT] regions={} input_regions={} window_passthrough={} chest_only_input={}",
+                    counts.0, counts.1, hit.window_passthrough, hit.chest_only_input,
                 );
                 let _ = crate::system::write_message(app, "info", &message);
             }
@@ -1728,10 +1736,12 @@ mod tests {
                 input_regions: Vec::new(),
                 update_native_input: false,
                 window_passthrough: false,
+                chest_only_input: true,
             },
         );
         assert_eq!(counts, (0, 0));
         assert!(!hit.force_ignore);
         assert!(hit.monitor_ignore);
+        assert!(hit.chest_only_input);
     }
 }

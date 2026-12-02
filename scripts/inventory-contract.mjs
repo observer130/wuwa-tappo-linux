@@ -57,7 +57,7 @@ function commandContractsFor(clickCacheEnvironment) {
     save_key_press_count: { request: object({ count: clickCount, environment }), notes: 'Zero is intentional: force persistence is used when clearing pending clicks after successful report or account reconciliation.' },
     set_elevated_autostart: { request: object({ enabled: boolean }) },
     set_main_force_cursor_ignore: { request: object({ enabled: boolean }) },
-    set_main_hit_region: { request: object({ payload: object({ regions: { type: 'array', items: region }, inputRegions: { type: 'array', items: region }, updateNativeInput: boolean, windowPassthrough: boolean, nativeInput: boolean }) }), notes: 'Regions are webview CSS pixels. memberId is numeric and must retain its type for strict room-member comparisons.' },
+    set_main_hit_region: { request: object({ payload: object({ regions: { type: 'array', items: region }, inputRegions: { type: 'array', items: region }, updateNativeInput: boolean, windowPassthrough: boolean, chestOnlyInput: boolean, nativeInput: boolean }) }), notes: 'Regions are webview CSS pixels. memberId is numeric and must retain its type for strict room-member comparisons. chestOnlyInput is advisory: the native input shape is already derived from regions/inputRegions.' },
     set_main_swallow_mouse: { request: object({ enabled: boolean }) },
     set_main_window_content_bounds: { request: object({ payload: object({ width: number, height: number, x: optional(number), y: optional(number), skipPassthroughRefresh: boolean }) }) },
     set_main_window_monitor_bounds: { request: object({ payload: object({ x: number, y: number, width: number, height: number }) }), notes: 'Payload comes from Tauri monitor.position/size and therefore uses physical pixels.' },
@@ -97,6 +97,7 @@ nativeEventContracts['cat-settings-pet-scale-drag'] = { payload: object({ active
 nativeEventContracts['cat-settings-opacity'] = { payload: object({ opacityPercent: number }) };
 nativeEventContracts['cat-settings-pet-scale'] = { payload: object({ petScale: number }) };
 nativeEventContracts['cat-settings-locale'] = { payload: object({ locale: string }) };
+nativeEventContracts['cat-settings-random-emote-probability'] = { payload: object({ percent: number }) };
 for (const name of ['about-open', 'oss-notice-open', 'tray-quit', 'tray-restart', 'tray-toggle-pet-visibility', 'tray-toggle-window-passthrough', 'update-modal-open', 'cat-auth-login-success', 'cat-auth-logout', 'cat-panel-window-closed', 'cat-panel-request-login', 'cat-persist-clicks-before-exit', 'cat-persist-clicks-done', 'cat-disconnect-socket-before-exit', 'cat-disconnect-socket-done']) nativeEventContracts[name] = { payload: { type: 'undefined' } };
 
 function children(node) {
