@@ -76,7 +76,7 @@ pub struct WindowState {
     auxiliary: RwLock<BTreeMap<String, HitRegion>>,
     main_geometry: RwLock<MainGeometry>,
     hit_synced: AtomicBool,
-    hit_last: Mutex<Option<(usize, usize)>>,
+    hit_last: Mutex<Option<(usize, usize, bool, bool)>>,
     webview_scale: RwLock<Option<f64>>,
     shape: Mutex<Option<crate::shape::InputShape>>,
     shape_last: Mutex<Option<(u8, usize)>>,
@@ -158,6 +158,18 @@ fn apply_hit_update(hit: &mut HitState, update: HitUpdate) -> (usize, usize) {
     // own latch, so this must not be confused with it.
     hit.force_ignore = false;
     (hit.regions.len(), hit.input_regions.len())
+}
+
+/// Log deduplication key for `set_main_hit_region`. Region counts alone miss
+/// state-only changes such as toggling chest-only mode while the shape stays
+/// the same size.
+fn hit_log_signature(counts: (usize, usize), hit: &HitState) -> (usize, usize, bool, bool) {
+    (
+        counts.0,
+        counts.1,
+        hit.window_passthrough,
+        hit.chest_only_input,
+    )
 }
 
 #[derive(Deserialize)]
@@ -1224,10 +1236,11 @@ pub fn dispatch(
             }
             let mut hit = state.hit.write().map_err(err)?;
             let counts = apply_hit_update(&mut hit, update);
+            let signature = hit_log_signature(counts, &hit);
             let changed = state
                 .hit_last
                 .lock()
-                .map(|mut last| last.replace(counts) != Some(counts))
+                .map(|mut last| last.replace(signature) != Some(signature))
                 .unwrap_or(false);
             if changed {
                 let message = format!(
@@ -1726,6 +1739,24 @@ mod tests {
         .expect("camelCase HitUpdate payload");
         assert!(update.chest_only_input);
         assert!(!update.update_native_input);
+    }
+
+    #[test]
+    fn hit_log_signature_changes_with_state_only_flags() {
+        let mut hit = HitState::default();
+        let first = hit_log_signature((2, 1), &hit);
+
+        // Same region counts, but chest-only and passthrough must still make
+        // the next payload loggable.
+        hit.chest_only_input = true;
+        let second = hit_log_signature((2, 1), &hit);
+        assert_ne!(first, second);
+        assert_eq!(second, (2, 1, false, true));
+
+        hit.window_passthrough = true;
+        let third = hit_log_signature((2, 1), &hit);
+        assert_ne!(second, third);
+        assert_eq!(third, (2, 1, true, true));
     }
 
     #[test]
