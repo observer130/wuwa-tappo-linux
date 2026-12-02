@@ -58,7 +58,7 @@ Wuwa Tappo Linux 由两半组成：**官方静态前端**和**重建的 Linux �
 - `login` / `about` / `oss-notice` / `update` / `toast`：居中于主窗口所在显示器；关闭请求被拦截后隐藏。
 - 前端通过 `set_main_hit_region` 上报 CSS 像素矩形：
   - `regions`：需要接收鼠标的区域。
-  - `input_regions`：联机时带 `memberId` 的角色命中区域。
+  - `input_regions`：输入专用区域；联机时带 `memberId` 的角色命中区域，`chest_only_input` 时为奖励按钮。
   - `window_passthrough`：整窗穿透开关。
   - `chest_only_input`：游戏模式中宝箱就绪时，官方前端把 `input_regions` 收窄到奖励按钮；原生层据此让 XShape 跟随 `input_regions`，此时 `window_passthrough` 仍为 false。
 - 原生后端按状态选择 `regions` 或 `input_regions` 通过 XShape 设为 `ShapeInput`：`window_passthrough` 或 `chest_only_input` 为 true 时用 `input_regions`，否则用 `regions`；`set_main_swallow_mouse(true)` 时临时扩成全窗口，`set_main_force_cursor_ignore(true)` 只记账、不清空区域（见「指针穿透与悬停」）。
