@@ -20,7 +20,9 @@ export function patchDomesticSdkUrls(source) {
   return patched;
 }
 
-const COOKIE_HELPERS = 'getCookie=e=>{const t=`kuro_${e}=`,n=document.cookie.split(";");for(let s=0;s<n.length;s+=1){let o=n[s];for(;o.charAt(0)===" ";)o=o.substring(1,o.length);if(o.indexOf(t)===0)return o.substring(t.length,o.length)}return null},setCookie=(e,t,n)=>{const s=new Date(Date.now()+n*24*60*60*1e3).toUTCString();document.cookie=`kuro_${e}=${t}; expires=${s}; path=/; SameSite=None; Secure`}';
+const COOKIE_HELPERS = 'getCookie=e=>{const t=`kuro_${e}=`,n=document.cookie.split(";");for(let s=0;s<n.length;s+=1){let o=n[s];for(;o.charAt(0)===" ";)o=o.substring(1,o.length);if(o.indexOf(t)===0)return o.substring(t.length,o.length)}return null},setCookie=(e,t,n)=>{const s=(n instanceof Date?n:new Date(Date.now()+n*24*60*60*1e3)).toUTCString();document.cookie=`kuro_${e}=${t}; expires=${s}; path=/; SameSite=None; Secure`}';
+
+const COOKIE_STORAGE_PATCH = 'getCookie=e=>{try{const t=`kuro_${e}=`,n=document.cookie.split(";");for(let s=0;s<n.length;s+=1){let o=n[s];for(;o.charAt(0)===" ";)o=o.substring(1,o.length);if(o.indexOf(t)===0)return o.substring(t.length,o.length)}}catch{}try{const s=localStorage.getItem(`wuwatappo-cookie-${e}`);if(!s)return null;const o=JSON.parse(s);if(!o||typeof o.value!=="string")return null;if(!(Number(o.expires)>Date.now())){localStorage.removeItem(`wuwatappo-cookie-${e}`);return null}return o.value}catch{return null}},setCookie=(e,t,n)=>{const s=(n instanceof Date?n:new Date(Date.now()+n*24*60*60*1e3)).toUTCString();try{document.cookie=`kuro_${e}=${t}; expires=${s}; path=/; SameSite=None; Secure`}catch{}try{const o=`wuwatappo-cookie-${e}`,i=n instanceof Date?n.getTime():Date.now()+n*24*60*60*1e3;!Number.isFinite(i)||i<=Date.now()?localStorage.removeItem(o):localStorage.setItem(o,JSON.stringify({value:String(t),expires:i}))}catch{}}';
 
 // WebKitGTK does not expose cookies written by JavaScript on the tauri://
 // origin, so the CN login token would disappear immediately after login and
@@ -30,8 +32,7 @@ export function patchCookieStorage(source) {
   if (source.split(COOKIE_HELPERS).length !== 2) {
     throw new Error('Original cookie helpers changed; reconcile auth storage before building.');
   }
-  const replacement = 'getCookie=e=>{try{const t=`kuro_${e}=`,n=document.cookie.split(";");for(let s=0;s<n.length;s+=1){let o=n[s];for(;o.charAt(0)===" ";)o=o.substring(1,o.length);if(o.indexOf(t)===0)return o.substring(t.length,o.length)}}catch{}try{const s=localStorage.getItem(`wuwatappo-cookie-${e}`);if(!s)return null;const o=JSON.parse(s);if(!o||typeof o.value!=="string")return null;if(!(Number(o.expires)>Date.now())){localStorage.removeItem(`wuwatappo-cookie-${e}`);return null}return o.value}catch{return null}},setCookie=(e,t,n)=>{const s=new Date(Date.now()+n*24*60*60*1e3).toUTCString();try{document.cookie=`kuro_${e}=${t}; expires=${s}; path=/; SameSite=None; Secure`}catch{}try{const o=`wuwatappo-cookie-${e}`;n<0?localStorage.removeItem(o):localStorage.setItem(o,JSON.stringify({value:String(t),expires:Date.now()+n*24*60*60*1e3}))}catch{}}';
-  return source.replace(COOKIE_HELPERS, replacement);
+  return source.replace(COOKIE_HELPERS, COOKIE_STORAGE_PATCH);
 }
 
 // The official main view only computes chest timers after the activity
@@ -49,16 +50,16 @@ export function patchCookieStorage(source) {
 // sends an out-of-region position, so the panes hide again just like on
 // Windows.
 export function patchChestTimers(source) {
-  const timer = 'function oo(){if(!A.isLoggedIn){Yt.value=0,Kt.value=0,Xo.value=0,zo.value=0;return}if(!St.value)return;';
-  const visibility = 'function ai(e){return qa.value?e||Tr.value?!0:bt.value:!1}';
-  const panes = 'const si=pe(()=>ii.value==="right"?!1:ii.value==="left"?ai(!0):ai(ro.value)),li=pe(()=>ii.value==="left"?!1:(ii.value==="right",ai(io.value)));';
+  const timer = 'function lo(){if(!S.isLoggedIn){Qt.value=0,Zt.value=0,or.value=0,rr.value=0;return}if(!Bn.value)return;';
+  const visibility = 'function wa(e){return is.value?e||Ur.value?!0:D.value:!1}';
+  const panes = 'const ba=pe(()=>ya.value==="right"?!1:ya.value==="left"?wa(!0):wa(co.value)),_a=pe(()=>ya.value==="left"?!1:(ya.value==="right",wa(uo.value)));';
   if (source.split(timer).length !== 2 || source.split(visibility).length !== 2 || source.split(panes).length !== 2) {
     throw new Error('Chest timer or visibility code changed; reconcile the frontend before building.');
   }
   return source
-    .replace(timer, 'function oo(){if(!A.isLoggedIn){Yt.value=0,Kt.value=0,Xo.value=0,zo.value=0;return}St.value=!0;')
-    .replace(visibility, 'function ai(e){return !!((A.isLoggedIn&&Tr.value)||qa.value&&(e||bt.value))}')
-    .replace(panes, 'const si=pe(()=>A.isLoggedIn&&Tr.value?!0:ii.value==="right"?!1:ii.value==="left"?ai(!0):ai(ro.value)),li=pe(()=>A.isLoggedIn&&Tr.value?!0:ii.value==="left"?!1:(ii.value==="right",ai(io.value)));');
+    .replace(timer, 'function lo(){if(!S.isLoggedIn){Qt.value=0,Zt.value=0,or.value=0,rr.value=0;return}Bn.value=!0;')
+    .replace(visibility, 'function wa(e){return !!((S.isLoggedIn&&Ur.value)||is.value&&(e||D.value))}')
+    .replace(panes, 'const ba=pe(()=>S.isLoggedIn&&Ur.value?!0:ya.value==="right"?!1:ya.value==="left"?wa(!0):wa(co.value)),_a=pe(()=>S.isLoggedIn&&Ur.value?!0:ya.value==="left"?!1:(ya.value==="right",wa(uo.value)));');
 }
 
 export function patchLoginReady(source) {
@@ -82,7 +83,7 @@ export function patchRelaunch(source) {
   return source.replace(RELAUNCH_SOURCE, 'async function relaunch(){await invoke("restart_app")}');
 }
 
-export const SESSION_RESTORE_SOURCE = 'function sn(e={}){return X(),ce("infoToken")?I||(I=(async()=>{try{return await ve(),e.emitLoginSuccess!==!1&&window.dispatchEvent(new CustomEvent("cat-auth-login-success")),!0}catch(n){return console.error("根据 infoToken 恢复登录态失败:",n),l("auth:session_restore_failed"),o("AUTH","operation_failed",{stage:"session_restore",reason_code:S(n)},"warn"),!1}finally{I=null}})(),I):Promise.resolve(!1)}';
+export const SESSION_RESTORE_SOURCE = 'function cn(e={}){return Z(),P("infoToken")?I||(I=(async()=>{try{const n=P("infoToken");return await Ie(),!le&&n&&P("infoToken")===n&&(le=!0,await de(!0)),e.emitLoginSuccess!==!1&&window.dispatchEvent(new CustomEvent("cat-auth-login-success")),!0}catch(n){return console.error("根据 infoToken 恢复登录态失败:",n),l("auth:session_restore_failed"),o("AUTH","operation_failed",{stage:"session_restore",reason_code:S(n)},"warn"),!1}finally{I=null}})(),I):Promise.resolve(!1)}';
 
 // A cold start can race the network coming up. The official code treats every
 // `user/me` failure as "no saved login", so a transient DNS/connect error hides
@@ -92,7 +93,7 @@ export function patchSessionRestore(source) {
   if (source.split(SESSION_RESTORE_SOURCE).length !== 2) {
     throw new Error('Original session restore flow changed; reconcile auth retry before building.');
   }
-  const replacement = 'function sn(e={}){return X(),ce("infoToken")?I||(I=(async()=>{try{for(let t=0;t<3;t+=1){try{await ve();e.emitLoginSuccess!==!1&&window.dispatchEvent(new CustomEvent("cat-auth-login-success"));return!0}catch(n){const s=S(n);if(t<2&&(s==="network_error"||s==="timeout")){await new Promise(o=>setTimeout(o,1e3*(t+1)));continue}throw n}}return!1}catch(n){return console.error("根据 infoToken 恢复登录态失败:",n),l("auth:session_restore_failed"),o("AUTH","operation_failed",{stage:"session_restore",reason_code:S(n)},"warn"),!1}finally{I=null}})(),I):Promise.resolve(!1)}';
+  const replacement = 'function cn(e={}){return Z(),P("infoToken")?I||(I=(async()=>{try{const n=P("infoToken");for(let s=0;s<3;s+=1){try{await Ie();break}catch(i){const r=S(i);if(s<2&&(r==="network_error"||r==="timeout")){await new Promise(o=>setTimeout(o,1e3*(s+1)));continue}throw i}}return!le&&n&&P("infoToken")===n&&(le=!0,await de(!0)),e.emitLoginSuccess!==!1&&window.dispatchEvent(new CustomEvent("cat-auth-login-success")),!0}catch(n){return console.error("根据 infoToken 恢复登录态失败:",n),l("auth:session_restore_failed"),o("AUTH","operation_failed",{stage:"session_restore",reason_code:S(n)},"warn"),!1}finally{I=null}})(),I):Promise.resolve(!1)}';
   return source.replace(SESSION_RESTORE_SOURCE, replacement);
 }
 

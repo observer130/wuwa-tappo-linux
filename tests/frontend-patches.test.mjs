@@ -26,7 +26,7 @@ test('CN SDK script and stylesheet use HTTPS from the local Tauri origin', () =>
   assert.throws(() => patchDomesticSdkUrls('const APP_REGION="CN";'), /Expected 2 CN SDK URLs/);
 });
 
-const COOKIE_HELPERS = 'getCookie=e=>{const t=`kuro_${e}=`,n=document.cookie.split(";");for(let s=0;s<n.length;s+=1){let o=n[s];for(;o.charAt(0)===" ";)o=o.substring(1,o.length);if(o.indexOf(t)===0)return o.substring(t.length,o.length)}return null},setCookie=(e,t,n)=>{const s=new Date(Date.now()+n*24*60*60*1e3).toUTCString();document.cookie=`kuro_${e}=${t}; expires=${s}; path=/; SameSite=None; Secure`}';
+const COOKIE_HELPERS = "getCookie=e=>{const t=`kuro_${e}=`,n=document.cookie.split(\";\");for(let s=0;s<n.length;s+=1){let o=n[s];for(;o.charAt(0)===\" \";)o=o.substring(1,o.length);if(o.indexOf(t)===0)return o.substring(t.length,o.length)}return null},setCookie=(e,t,n)=>{const s=(n instanceof Date?n:new Date(Date.now()+n*24*60*60*1e3)).toUTCString();document.cookie=`kuro_${e}=${t}; expires=${s}; path=/; SameSite=None; Secure`}";
 
 test('login tokens survive when WebKitGTK rejects tauri:// cookies', () => {
   const store = new Map();
@@ -50,105 +50,114 @@ test('login tokens survive when WebKitGTK rejects tauri:// cookies', () => {
   assert.equal(context.readCookie('infoToken'), 'token-value');
   assert.ok(store.has('wuwatappo-cookie-infoToken'));
 
+  const renewedExpiry = new Date(Date.now() + 60_000);
+  context.writeCookie('infoToken', 'renewed-token', renewedExpiry);
+  assert.equal(context.readCookie('infoToken'), 'renewed-token');
+  assert.equal(JSON.parse(store.get('wuwatappo-cookie-infoToken')).expires, renewedExpiry.getTime());
+
+  context.writeCookie('infoToken', 'stale-token', new Date(Date.now() - 1));
+  assert.equal(context.readCookie('infoToken'), null);
+  assert.equal(store.has('wuwatappo-cookie-infoToken'), false);
+
   store.set('wuwatappo-cookie-infoToken', JSON.stringify({ value: 'expired', expires: Date.now() - 1 }));
   assert.equal(context.readCookie('infoToken'), null);
   assert.equal(store.has('wuwatappo-cookie-infoToken'), false);
 
-  context.writeCookie('infoToken', 'token-value', 7);
+  context.writeCookie('infoToken', 'renewed-token', renewedExpiry);
   context.writeCookie('infoToken', '', -1);
   assert.equal(context.readCookie('infoToken'), null);
   assert.equal(store.has('wuwatappo-cookie-infoToken'), false);
   assert.throws(() => patchCookieStorage('getCookie=e=>{}'), /cookie helpers changed/);
 });
 
-const CHEST_SOURCE = 'function oo(){if(!A.isLoggedIn){Yt.value=0,Kt.value=0,Xo.value=0,zo.value=0;return}if(!St.value)return;const e=ys(),t=performance.now();Yt.value=xr===null?Co(A.userInfo?.left_treasure_chest,e):Math.max(0,xr-t),Kt.value=Or===null?Co(A.userInfo?.right_treasure_chest,e):Math.max(0,Or-t),ri("left",Yt.value),ri("right",Kt.value)}function ai(e){return qa.value?e||Tr.value?!0:bt.value:!1}const si=pe(()=>ii.value==="right"?!1:ii.value==="left"?ai(!0):ai(ro.value)),li=pe(()=>ii.value==="left"?!1:(ii.value==="right",ai(io.value)));';
+const CHEST_SOURCE = "function lo(){if(!S.isLoggedIn){Qt.value=0,Zt.value=0,or.value=0,rr.value=0;return}if(!Bn.value)return;const e=Us(),t=performance.now();Qt.value=Wr===null?Fo(S.userInfo?.left_treasure_chest,e):Math.max(0,Wr-t),Zt.value=Yr===null?Fo(S.userInfo?.right_treasure_chest,e):Math.max(0,Yr-t),va(\"left\",Qt.value),va(\"right\",Zt.value)}function wa(e){return is.value?e||Ur.value?!0:D.value:!1}const ba=pe(()=>ya.value===\"right\"?!1:ya.value===\"left\"?wa(!0):wa(co.value)),_a=pe(()=>ya.value===\"left\"?!1:(ya.value===\"right\",wa(uo.value)));";
 
 test('chest timers are not blocked by activity config readiness', () => {
   const patched = patchChestTimers(CHEST_SOURCE);
-  assert.ok(patched.includes('St.value=!0;'));
-  assert.ok(!patched.includes('if(!St.value)return;'));
-  assert.ok(patched.includes('!!((A.isLoggedIn&&Tr.value)||qa.value&&(e||bt.value))'));
-  assert.ok(patched.includes('const si=pe(()=>A.isLoggedIn&&Tr.value?!0:'));
-  assert.throws(() => patchChestTimers('function oo(){if(!St.value)return;}'), /Chest timer or visibility/);
+  assert.ok(patched.includes('Bn.value=!0;'));
+  assert.ok(!patched.includes('if(!Bn.value)return;'));
+  assert.ok(patched.includes('!!((S.isLoggedIn&&Ur.value)||is.value&&(e||D.value))'));
+  assert.ok(patched.includes('const ba=pe(()=>S.isLoggedIn&&Ur.value?!0:'));
+  assert.throws(() => patchChestTimers('function lo(){if(!Bn.value)return;}'), /Chest timer or visibility/);
 
   const ref = value => ({ value });
   const timerState = {
-    A: { isLoggedIn: true, userInfo: { left_treasure_chest: 111, right_treasure_chest: 222 } },
-    St: ref(false),
-    Yt: ref(0),
-    Kt: ref(0),
-    Xo: ref(0),
-    zo: ref(0),
-    xr: null,
-    Or: null,
-    ys: () => 1000,
+    S: { isLoggedIn: true, userInfo: { left_treasure_chest: 111, right_treasure_chest: 222 } },
+    Bn: ref(false),
+    Qt: ref(0),
+    Zt: ref(0),
+    or: ref(0),
+    rr: ref(0),
+    Wr: null,
+    Yr: null,
+    Us: () => 1000,
     performance: { now: () => 500 },
-    Co: value => value,
-    ri: () => {},
+    Fo: value => value,
+    va: () => {},
   };
-  const timerSnippet = patched.slice(patched.indexOf('function oo('), patched.indexOf('function ai('));
-  vm.runInNewContext(`${timerSnippet};globalThis.runTimer=oo;`, timerState);
+  const timerSnippet = patched.slice(patched.indexOf('function lo('), patched.indexOf('function wa('));
+  vm.runInNewContext(`${timerSnippet};globalThis.runTimer=lo;`, timerState);
   timerState.runTimer();
-  assert.equal(timerState.St.value, true, 'readiness is marked on first computation');
-  assert.equal(timerState.Yt.value, 111, 'left timer falls back to local computation');
-  assert.equal(timerState.Kt.value, 222, 'right timer falls back to local computation');
+  assert.equal(timerState.Bn.value, true, 'readiness is marked on first computation');
+  assert.equal(timerState.Qt.value, 111, 'left timer falls back to local computation');
+  assert.equal(timerState.Zt.value, 222, 'right timer falls back to local computation');
 
-  timerState.A.isLoggedIn = false;
-  timerState.Yt.value = 9;
-  timerState.Kt.value = 9;
+  timerState.S.isLoggedIn = false;
+  timerState.Qt.value = 9;
+  timerState.Zt.value = 9;
   timerState.runTimer();
-  assert.equal(timerState.Yt.value, 0);
-  assert.equal(timerState.Kt.value, 0);
+  assert.equal(timerState.Qt.value, 0);
+  assert.equal(timerState.Zt.value, 0);
 });
 
 test('chest panes follow official visibility rules with port always-show', () => {
   const patched = patchChestTimers(CHEST_SOURCE);
-  const snippet = patched.slice(patched.indexOf('function ai(e)'));
+  const snippet = patched.slice(patched.indexOf('function wa(e)'));
   const ref = value => ({ value });
   const state = {
-    A: { isLoggedIn: true },
-    qa: ref(true),
-    Tr: ref(false),
-    bt: ref(false),
-    ro: ref(false),
-    io: ref(false),
-    ii: ref(null),
+    S: { isLoggedIn: true },
+    is: ref(true),
+    Ur: ref(false),
+    D: ref(false),
+    co: ref(false),
+    uo: ref(false),
+    ya: ref(null),
     pe: compute => ({ get value() { return compute(); } }),
   };
-  vm.runInNewContext(`${snippet};globalThis.panes=()=>[si.value,li.value];`, state);
+  vm.runInNewContext(`${snippet};globalThis.panes=()=>[ba.value,_a.value];`, state);
   const panesWith = overrides => {
     const values = {
-      isLoggedIn: true, qa: true, Tr: false, bt: false, ro: false, io: false, ii: null,
+      isLoggedIn: true, is: true, Ur: false, D: false, co: false, uo: false, ya: null,
       ...overrides,
     };
-    state.A.isLoggedIn = values.isLoggedIn;
-    state.qa.value = values.qa;
-    state.Tr.value = values.Tr;
-    state.bt.value = values.bt;
-    state.ro.value = values.ro;
-    state.io.value = values.io;
-    state.ii.value = values.ii;
+    state.S.isLoggedIn = values.isLoggedIn;
+    state.is.value = values.is;
+    state.Ur.value = values.Ur;
+    state.D.value = values.D;
+    state.co.value = values.co;
+    state.uo.value = values.uo;
+    state.ya.value = values.ya;
     return [...state.panes()];
   };
 
   // Official: hovering the pet reveals the countdown panes.
-  assert.deepEqual(panesWith({ bt: true }), [true, true]);
+  assert.deepEqual(panesWith({ D: true }), [true, true]);
   assert.deepEqual(panesWith({}), [false, false]);
   // A ready chest stays visible without hover, on either side.
-  assert.deepEqual(panesWith({ ro: true }), [true, false]);
-  assert.deepEqual(panesWith({ io: true }), [false, true]);
-  assert.deepEqual(panesWith({ ro: true, io: true }), [true, true]);
+  assert.deepEqual(panesWith({ co: true }), [true, false]);
+  assert.deepEqual(panesWith({ uo: true }), [false, true]);
+  assert.deepEqual(panesWith({ co: true, uo: true }), [true, true]);
   // The balance gate hides panes even when hovering or a chest is ready.
-  assert.deepEqual(panesWith({ qa: false, bt: true }), [false, false]);
-  assert.deepEqual(panesWith({ qa: false, ro: true, io: true }), [false, false]);
+  assert.deepEqual(panesWith({ is: false, D: true }), [false, false]);
+  assert.deepEqual(panesWith({ is: false, co: true, uo: true }), [false, false]);
   // "Always show chest" bypasses the balance gate when logged in.
-  assert.deepEqual(panesWith({ Tr: true, qa: false }), [true, true]);
+  assert.deepEqual(panesWith({ Ur: true, is: false }), [true, true]);
   // Below 2000 clicks the official view shows only the affordable side.
-  assert.deepEqual(panesWith({ ii: 'right', ro: false, io: true }), [false, true]);
-  assert.deepEqual(panesWith({ ii: 'left', ro: true, io: false }), [true, false]);
+  assert.deepEqual(panesWith({ ya: 'right', co: false, uo: true }), [false, true]);
+  assert.deepEqual(panesWith({ ya: 'left', co: true, uo: false }), [true, false]);
   // Logged-out sessions keep the official two-button login prompt.
-  assert.deepEqual(panesWith({ isLoggedIn: false, ro: true, io: true }), [true, true]);
-  assert.deepEqual(panesWith({ isLoggedIn: false, Tr: true, ro: true, io: true }), [true, true]);
+  assert.deepEqual(panesWith({ isLoggedIn: false, co: true, uo: true }), [true, true]);
+  assert.deepEqual(panesWith({ isLoggedIn: false, Ur: true, co: true, uo: true }), [true, true]);
 });
 
 test('relaunch goes through the native restart command', () => {
@@ -167,21 +176,23 @@ test('login readiness is reported after the Vue listener is installed', () => {
 
 test('session restore retries transport failures but not auth rejections', async () => {
   const patched = patchSessionRestore(SESSION_RESTORE_SOURCE);
-  assert.ok(patched.includes('for(let t=0;t<3;t+=1)'));
-  assert.ok(patched.includes('s==="network_error"||s==="timeout"'));
-  assert.throws(() => patchSessionRestore('function an(e={}){}'), /session restore flow changed/);
+  assert.ok(patched.includes('for(let s=0;s<3;s+=1)'));
+  assert.ok(patched.includes('r==="network_error"||r==="timeout"'));
+  assert.throws(() => patchSessionRestore('function cn(e={}){}'), /session restore flow changed/);
 
   async function run(failures) {
     const attempts = [];
     const context = {
       I: null,
-      X: () => {},
-      ce: () => 'token',
-      ve: async () => {
+      Z: () => {},
+      P: () => 'token',
+      le: false,
+      Ie: async () => {
         attempts.push(1);
         const failure = failures[attempts.length - 1];
         if (failure) throw { reason: failure };
       },
+      de: async () => {},
       window: { dispatchEvent: () => {} },
       CustomEvent: class {},
       console: { error: () => {} },
@@ -192,7 +203,7 @@ test('session restore retries transport failures but not auth rejections', async
       Promise,
       Error,
     };
-    vm.runInNewContext(`${patched};globalThis.bootstrap=sn;`, context);
+    vm.runInNewContext(`${patched};globalThis.bootstrap=cn;`, context);
     const restored = await context.bootstrap({ emitLoginSuccess: false });
     return { restored, attempts: attempts.length };
   }
