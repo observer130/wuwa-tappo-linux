@@ -114,7 +114,7 @@ npm test                   # 若出现未实现命令，backend-coverage 会失�
    （`get_app_shortcuts` / `set_app_shortcuts` / `set_shortcut_capture` 与 `app-shortcut` 事件）。
 2. 检查 `prepare-frontend` 是否仍能命中全部锚点。
 3. 在本地验证登录、面板、输入计数、快捷键和联机。
-4. 更新版本号（`package.json`、`src-tauri/Cargo.toml`、`tauri.conf.json`）。
+4. 更新版本号（`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`tauri.conf.json`）。
 
 `upstream-cn.json` 由 `sync-upstream` 维护，包含官方下载地址、大小、SHA-256 和 Tauri 签名，请勿手工编造。
 

@@ -12,9 +12,9 @@ test('CN runtime and Windows installer have separate exhaustive inventories', ()
   assert.equal(runtimeCommands.length, 57);
   assert.equal(contract.commands.filter(item => item.kind === 'application' && item.scopes.includes('windows-installer')).length, 9);
   assert.equal(contract.commands.filter(item => item.kind === 'plugin').length, 116);
-  assert.equal(contract.events.length, 68);
+  assert.equal(contract.events.length, 70);
   assert.equal(contract.sourceApplication.region, 'CN');
-  assert.equal(contract.sourceApplication.entryModule, 'index-BelNnexT.js');
+  assert.equal(contract.sourceApplication.entryModule, 'index-xsA2MGQ8.js');
   const lock = JSON.parse(fs.readFileSync(new URL('../upstream-cn.json', import.meta.url), 'utf8'));
   assert.equal(contract.sourceApplication.version, lock.version);
   assert.ok(!Object.hasOwn(contract.runtimeConstants, 'authCallbackScheme'));
@@ -36,7 +36,7 @@ test('all command and event evidence preserves JavaScript and UTF-8 byte ranges'
     assert.ok(site.file.endsWith('.js'));
     assert.ok(site.context.includes(site.source));
   }
-  assert.ok(contract.commands.find(item => item.name === 'get_boot_diagnostics').callSites.some(site => site.callee === 'kt'));
+  assert.ok(contract.commands.find(item => item.name === 'get_boot_diagnostics').callSites.some(site => site.callee === 'Et'));
   assert.ok(contract.commands.find(item => item.name === 'open_panel_window').callSites.some(site => site.callee === 'u'));
 });
 
@@ -93,8 +93,18 @@ test('settings and monitor events preserve their object payload envelopes', () =
   assert.equal(find('cat-settings-pet-scale-drag').properties.active.type, 'boolean');
   assert.equal(find('cat-settings-opacity').properties.opacityPercent.type, 'number');
   assert.equal(find('cat-settings-pet-scale').properties.petScale.type, 'number');
+  assert.equal(find('cat-settings-random-emote-probability').properties.percent.type, 'number');
   assert.equal(find('cat-main-monitor-switch-layout-request').properties.targetWidth.type, 'number');
   assert.equal(contract.bootContract.routes.toast, '/toast');
+});
+
+test('hit region and random outfit contracts expose typed fields', () => {
+  const request = contract.commands.find(item => item.name === 'set_main_hit_region').request.properties.payload.properties;
+  assert.equal(request.chestOnlyInput.type, 'boolean');
+  const randomOutfit = contract.events.find(item => item.name === 'cat-settings-random-outfit').payload;
+  assert.equal(randomOutfit.type, 'object');
+  assert.equal(randomOutfit.properties.randomCharacter.type, 'boolean');
+  assert.equal(randomOutfit.properties.randomAccessory.type, 'boolean');
 });
 
 test('AST inventory resolves short imports and dynamic destructuring without following shadowed names', () => {

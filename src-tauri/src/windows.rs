@@ -76,7 +76,7 @@ pub struct WindowState {
     auxiliary: RwLock<BTreeMap<String, HitRegion>>,
     main_geometry: RwLock<MainGeometry>,
     hit_synced: AtomicBool,
-    hit_last: Mutex<Option<(usize, usize)>>,
+    hit_last: Mutex<Option<(usize, usize, bool, bool)>>,
     webview_scale: RwLock<Option<f64>>,
     shape: Mutex<Option<crate::shape::InputShape>>,
     shape_last: Mutex<Option<(u8, usize)>>,
@@ -111,6 +111,11 @@ struct HitState {
     regions: Vec<HitRegion>,
     input_regions: Vec<HitRegion>,
     window_passthrough: bool,
+    /// Official 1.0.6 flag: while a treasure chest is ready in game mode the
+    /// frontend narrows `input_regions` to the reward buttons. The XShape must
+    /// follow that set even though `window_passthrough` stays false; otherwise
+    /// the full pet silhouette keeps swallowing clicks outside the buttons.
+    chest_only_input: bool,
     force_ignore: bool,
     monitor_ignore: bool,
     swallow: bool,
@@ -127,17 +132,44 @@ fn ignores_input(hit: &HitState) -> bool {
     hit.monitor_ignore
 }
 
+/// The region set that drives the main window's XShape.
+///
+/// `input_regions` is the frontend's input-only set. It is authoritative when
+/// the window is passthrough or when the official 1.0.6 chest-only mode
+/// restricts interaction to the reward buttons; otherwise the full visual
+/// `regions` are used.
+fn active_input_regions(hit: &HitState) -> &[HitRegion] {
+    if hit.window_passthrough || hit.chest_only_input {
+        &hit.input_regions
+    } else {
+        &hit.regions
+    }
+}
+
 fn apply_hit_update(hit: &mut HitState, update: HitUpdate) -> (usize, usize) {
     hit.regions = update.regions;
     if update.update_native_input {
         hit.input_regions = update.input_regions;
     }
     hit.window_passthrough = update.window_passthrough;
+    hit.chest_only_input = update.chest_only_input;
     // The first region sync after startup, or after a drag restored
     // passthrough, re-enables the interactive shape. Monitor switching has its
     // own latch, so this must not be confused with it.
     hit.force_ignore = false;
     (hit.regions.len(), hit.input_regions.len())
+}
+
+/// Log deduplication key for `set_main_hit_region`. Region counts alone miss
+/// state-only changes such as toggling chest-only mode while the shape stays
+/// the same size.
+fn hit_log_signature(counts: (usize, usize), hit: &HitState) -> (usize, usize, bool, bool) {
+    (
+        counts.0,
+        counts.1,
+        hit.window_passthrough,
+        hit.chest_only_input,
+    )
 }
 
 #[derive(Deserialize)]
@@ -150,6 +182,8 @@ struct HitUpdate {
     update_native_input: bool,
     #[serde(default)]
     window_passthrough: bool,
+    #[serde(default)]
+    chest_only_input: bool,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -268,11 +302,7 @@ fn apply_main_input_shape(app: &AppHandle) -> Result<(), String> {
         } else if ignores_input(&hit) {
             (0, Vec::new())
         } else {
-            let regions = if hit.window_passthrough {
-                &hit.input_regions
-            } else {
-                &hit.regions
-            };
+            let regions = active_input_regions(&hit);
             let mode = 1;
             (
                 mode,
@@ -364,11 +394,7 @@ pub(crate) fn main_shape_covers(app: &AppHandle, css_x: f64, css_y: f64) -> bool
     if hit.swallow || hit.monitor_ignore {
         return false;
     }
-    let regions = if hit.window_passthrough {
-        &hit.input_regions
-    } else {
-        &hit.regions
-    };
+    let regions = active_input_regions(&hit);
     regions
         .iter()
         .any(|region| region.is_valid() && region.contains(css_x, css_y))
@@ -1210,15 +1236,16 @@ pub fn dispatch(
             }
             let mut hit = state.hit.write().map_err(err)?;
             let counts = apply_hit_update(&mut hit, update);
+            let signature = hit_log_signature(counts, &hit);
             let changed = state
                 .hit_last
                 .lock()
-                .map(|mut last| last.replace(counts) != Some(counts))
+                .map(|mut last| last.replace(signature) != Some(signature))
                 .unwrap_or(false);
             if changed {
                 let message = format!(
-                    "[HIT] regions={} input_regions={} window_passthrough={}",
-                    counts.0, counts.1, hit.window_passthrough,
+                    "[HIT] regions={} input_regions={} window_passthrough={} chest_only_input={}",
+                    counts.0, counts.1, hit.window_passthrough, hit.chest_only_input,
                 );
                 let _ = crate::system::write_message(app, "info", &message);
             }
@@ -1670,6 +1697,69 @@ mod tests {
     }
 
     #[test]
+    fn chest_only_input_narrows_the_shape_to_input_regions() {
+        let region = |left: f64, width: f64| HitRegion {
+            left,
+            top: 0.0,
+            width,
+            height: 10.0,
+            member_id: None,
+        };
+        let mut hit = HitState {
+            regions: vec![region(0.0, 100.0)],
+            input_regions: vec![region(40.0, 20.0)],
+            ..HitState::default()
+        };
+
+        assert_eq!(active_input_regions(&hit)[0].left, 0.0);
+        assert_eq!(active_input_regions(&hit)[0].width, 100.0);
+
+        hit.chest_only_input = true;
+        assert_eq!(active_input_regions(&hit)[0].left, 40.0);
+        assert_eq!(active_input_regions(&hit)[0].width, 20.0);
+
+        // Passthrough keeps using the input-only set, and turning chest-only
+        // off must restore the full visual region.
+        hit.window_passthrough = true;
+        assert_eq!(active_input_regions(&hit)[0].left, 40.0);
+        hit.window_passthrough = false;
+        hit.chest_only_input = false;
+        assert_eq!(active_input_regions(&hit)[0].left, 0.0);
+    }
+
+    #[test]
+    fn hit_update_reads_chest_only_input_from_camel_case() {
+        let update: HitUpdate = serde_json::from_value(serde_json::json!({
+            "regions": [],
+            "inputRegions": [],
+            "updateNativeInput": false,
+            "windowPassthrough": false,
+            "chestOnlyInput": true
+        }))
+        .expect("camelCase HitUpdate payload");
+        assert!(update.chest_only_input);
+        assert!(!update.update_native_input);
+    }
+
+    #[test]
+    fn hit_log_signature_changes_with_state_only_flags() {
+        let mut hit = HitState::default();
+        let first = hit_log_signature((2, 1), &hit);
+
+        // Same region counts, but chest-only and passthrough must still make
+        // the next payload loggable.
+        hit.chest_only_input = true;
+        let second = hit_log_signature((2, 1), &hit);
+        assert_ne!(first, second);
+        assert_eq!(second, (2, 1, false, true));
+
+        hit.window_passthrough = true;
+        let third = hit_log_signature((2, 1), &hit);
+        assert_ne!(second, third);
+        assert_eq!(third, (2, 1, true, true));
+    }
+
+    #[test]
     fn dock_edges_are_only_reported_when_the_taskbar_does_not_reserve_space() {
         use crate::geometry::Insets;
         let monitor = (0, 0, 1920, 1080);
@@ -1728,10 +1818,12 @@ mod tests {
                 input_regions: Vec::new(),
                 update_native_input: false,
                 window_passthrough: false,
+                chest_only_input: true,
             },
         );
         assert_eq!(counts, (0, 0));
         assert!(!hit.force_ignore);
         assert!(hit.monitor_ignore);
+        assert!(hit.chest_only_input);
     }
 }

@@ -58,9 +58,10 @@ Wuwa Tappo Linux 由两半组成：**官方静态前端**和**重建的 Linux �
 - `login` / `about` / `oss-notice` / `update` / `toast`：居中于主窗口所在显示器；关闭请求被拦截后隐藏。
 - 前端通过 `set_main_hit_region` 上报 CSS 像素矩形：
   - `regions`：需要接收鼠标的区域。
-  - `input_regions`：联机时带 `memberId` 的角色命中区域。
+  - `input_regions`：输入专用区域；联机时带 `memberId` 的角色命中区域，`chest_only_input` 时为奖励按钮。
   - `window_passthrough`：整窗穿透开关。
-- 原生后端把 `regions` / `input_regions` 的并集通过 XShape 设为 `ShapeInput`；`set_main_swallow_mouse(true)` 时临时扩成全窗口，`set_main_force_cursor_ignore(true)` 只记账、不清空区域（见「指针穿透与悬停」）。
+  - `chest_only_input`：游戏模式中宝箱就绪时，官方前端把 `input_regions` 收窄到奖励按钮；原生层据此让 XShape 跟随 `input_regions`，此时 `window_passthrough` 仍为 false。
+- 原生后端按状态选择 `regions` 或 `input_regions` 通过 XShape 设为 `ShapeInput`：`window_passthrough` 或 `chest_only_input` 为 true 时用 `input_regions`，否则用 `regions`；`set_main_swallow_mouse(true)` 时临时扩成全窗口，`set_main_force_cursor_ignore(true)` 只记账、不清空区域（见「指针穿透与悬停」）。
 - 辅助窗口的 `HitRegion` 以全局 CSS 坐标保存，原生鼠标事件落在面板/关于窗口上时不再转发给主窗口。
 - 主窗口、面板、登录、关于、OSS 声明等窗口统一使用透明原生表面；官方路由本身是圆角卡片，否则窗口默认白底会在圆角外露出矩形白边。
 
@@ -158,7 +159,7 @@ XWayland/Wayland 会话中，指针离开桌宠的 XShape 输入区域后，XWay
 
 官方前端把登录 token 保存为 `kuro_infoToken` Cookie（`document.cookie`）。WebKitGTK 不会向 `tauri://localhost` 自定义协议来源暴露 JavaScript 写入的 Cookie，表现为登录接口成功但后续 `user/me` 返回 10002，重启后也无法恢复登录。
 
-`patchCookieStorage` 在读取时先尝试 `document.cookie`，失败或无值时回退到同源 LocalStorage；写入时同时尝试 Cookie 与 LocalStorage（带过期时间），删除时两边一起清除。LocalStorage 由 WebKitGTK 持久化在应用数据目录，因此主窗口、登录窗口和重启后的实例共享同一登录态。应用数据目录在启动时会被收紧到 0700（无法 chmod 时只记录警告），token 为明文存储，依赖该目录的本地权限，不使用系统密钥环。
+`patchCookieStorage` 在读取时先尝试 `document.cookie`，失败或无值时回退到同源 LocalStorage；写入时同时尝试 Cookie 与 LocalStorage，支持数字天数与 `Date` 两种过期时间（官方续期 token 时传入 `Date`），过期或登出时两边一起清除。LocalStorage 由 WebKitGTK 持久化在应用数据目录，因此主窗口、登录窗口和重启后的实例共享同一登录态。应用数据目录在启动时会被收紧到 0700（无法 chmod 时只记录警告），token 为明文存储，依赖该目录的本地权限，不使用系统密钥环。
 
 `patchSessionRestore` 为启动恢复加了传输层重试：冷启动时网络尚未就绪导致的 `network_error` / `timeout` 最多尝试 3 次（重试间隔 1s、2s），避免把仍然有效的 token 误判为未登录；`10002/10003` 等鉴权拒绝仍然立即清除登录态。服务端因“账号已在其他设备登录”（90002）或旧 token 失效返回 10003 时，仍会按官方逻辑登出，这一层无法由客户端绕过。
 
