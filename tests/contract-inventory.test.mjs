@@ -98,10 +98,13 @@ test('settings and monitor events preserve their object payload envelopes', () =
   assert.equal(contract.bootContract.routes.toast, '/toast');
 });
 
-test('hit region sync advertises the chest-only advisory flag', () => {
+test('hit region and random outfit contracts expose typed fields', () => {
   const request = contract.commands.find(item => item.name === 'set_main_hit_region').request.properties.payload.properties;
   assert.equal(request.chestOnlyInput.type, 'boolean');
-  assert.equal(contract.events.find(item => item.name === 'cat-settings-random-outfit').payload.type, 'opaque');
+  const randomOutfit = contract.events.find(item => item.name === 'cat-settings-random-outfit').payload;
+  assert.equal(randomOutfit.type, 'object');
+  assert.equal(randomOutfit.properties.randomCharacter.type, 'boolean');
+  assert.equal(randomOutfit.properties.randomAccessory.type, 'boolean');
 });
 
 test('AST inventory resolves short imports and dynamic destructuring without following shadowed names', () => {

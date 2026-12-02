@@ -10525,8 +10525,15 @@
         }
       ],
       "payload": {
-        "type": "opaque",
-        "evidence": "Forwarded between frontend windows; callSites retain producer expression and consumer field reads."
+        "type": "object",
+        "properties": {
+          "randomCharacter": {
+            "type": "boolean"
+          },
+          "randomAccessory": {
+            "type": "boolean"
+          }
+        }
       }
     },
     {
