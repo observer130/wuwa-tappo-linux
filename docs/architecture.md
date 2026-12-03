@@ -56,6 +56,7 @@ Wuwa Tappo Linux 由两半组成：**官方静态前端**和**重建的 Linux �
 - `main`：透明、无边框、`always_on_top`、`shadow(false)`，起始鼠标穿透。
 - `panel`：普通窗口，最小 1100×760；折叠时最小宽度 958 并按 142 px 收缩。
 - `login` / `about` / `oss-notice` / `update` / `toast`：居中于主窗口所在显示器；关闭请求被拦截后隐藏。
+- 登录窗口是固定尺寸卡片：min=max 尺寸约束锁定大小，但 GTK 层保持 `resizable`——GTK 会静默忽略 non-resizable 窗口上的 resize，而官方前端用 `resize_login_window_to_content` 把窗口收缩到登录卡片。该命令先更新 min/max 约束再 `set_size`，最后按同一尺寸居中（WM 会按当前 min/max 提示钳制 resize，跳过约束更新会把窗口按一个从未生效的尺寸居中，向右下偏移）。复用实例重新打开时按窗口当前实际尺寸居中，而不是默认尺寸。
 - 前端通过 `set_main_hit_region` 上报 CSS 像素矩形：
   - `regions`：需要接收鼠标的区域。
   - `input_regions`：输入专用区域；联机时带 `memberId` 的角色命中区域，`chest_only_input` 时为奖励按钮。

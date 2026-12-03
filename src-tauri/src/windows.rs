@@ -677,7 +677,12 @@ fn build_window(
     // Panel/login/about/update/toast are auxiliary tool windows and must not
     // add separate taskbar entries.
     .skip_taskbar(label != "main")
-    .resizable(label == "panel")
+    // The login window must stay GTK-resizable: GTK silently ignores
+    // GtkWindow::resize on non-resizable windows, and the official frontend
+    // drives the login card through `resize_login_window_to_content`. Fixed
+    // min=max constraints (set right after the build) keep the size locked,
+    // so the WM never offers interactive resizing.
+    .resizable(label == "panel" || label == "login")
     .maximizable(false)
     .visible(false)
     .focused(focus)
@@ -690,6 +695,15 @@ fn build_window(
         window
             .set_min_size(Some(LogicalSize::new(1100. * css_scale, 760. * css_scale)))
             .map_err(err)?;
+    }
+    if label == "login" {
+        // Fixed-size card like the official client, but GTK-resizable so the
+        // content fit can actually apply. tao converts these constraints to
+        // physical pixels with the GTK scale, which is what css_scale
+        // already compensates for.
+        let fixed = LogicalSize::new(size.0 * css_scale, size.1 * css_scale);
+        window.set_min_size(Some(fixed)).map_err(err)?;
+        window.set_max_size(Some(fixed)).map_err(err)?;
     }
     window.on_window_event({
         let app = app.clone();
@@ -791,10 +805,26 @@ fn show_aux(
         None => build_window(app, label, route, size, true)?,
     };
     window.show().map_err(err)?;
-    center_on_main(app, &window, Some(size))?;
+    // A reused auxiliary window may carry a content-fit size (login), so
+    // center it for its current size; a fresh one is still at `size`.
+    center_on_main(app, &window, existed.then_some(size))?;
     window.set_focus().map_err(err)?;
     refresh_geometry(app, label)?;
     Ok((window, existed))
+}
+
+/// Work-area center for a window of `physical` size, in physical pixels.
+/// Rounding is half away from zero (`f64::round`), which keeps the placement
+/// symmetric around the work-area center when the difference is odd.
+fn centered_work_area_position(
+    origin: (f64, f64),
+    work_size: (f64, f64),
+    physical: (f64, f64),
+) -> PhysicalPosition<i32> {
+    PhysicalPosition::new(
+        (origin.0 + (work_size.0 - physical.0) / 2.).round() as i32,
+        (origin.1 + (work_size.1 - physical.1) / 2.).round() as i32,
+    )
 }
 
 fn center_on_main(
@@ -817,9 +847,10 @@ fn center_on_main(
         }
     };
     let work = monitor.work_area();
-    let target = PhysicalPosition::new(
-        (work.position.x as f64 + (work.size.width as f64 - physical.0) / 2.).round() as i32,
-        (work.position.y as f64 + (work.size.height as f64 - physical.1) / 2.).round() as i32,
+    let target = centered_work_area_position(
+        (work.position.x as f64, work.position.y as f64),
+        (work.size.width as f64, work.size.height as f64),
+        physical,
     );
     window.set_position(target).map_err(err)
 }
@@ -1168,11 +1199,18 @@ pub fn dispatch(
                 .get_webview_window("login")
                 .ok_or("Login window is unavailable")?;
             let dpr = webview_scale(app);
-            w.set_size(PhysicalSize::new(
-                (width * dpr).round() as u32,
-                (height * dpr).round() as u32,
-            ))
-            .map_err(err)?;
+            let physical =
+                PhysicalSize::new((width * dpr).round() as u32, (height * dpr).round() as u32);
+            // The WM clamps every resize request against the current min/max
+            // size hints, so move the fixed-size constraints to the requested
+            // size first, then resize, then center for that same size.
+            // Resizing without moving the constraints was silently clamped
+            // away and the window was centered for a size it never took,
+            // leaving it offset toward the bottom-right of the work area
+            // instead of exactly centered.
+            w.set_min_size(Some(physical)).map_err(err)?;
+            w.set_max_size(Some(physical)).map_err(err)?;
+            w.set_size(physical).map_err(err)?;
             center_on_main(app, &w, Some((width, height)))?;
         }
         "raise_panel_window_above_pets" => {
@@ -1802,6 +1840,31 @@ mod tests {
         assert!(!shared.contains("wuwatappo-login-phones"));
         assert_eq!(login_history_script("main"), "");
         assert_eq!(login_history_script("panel"), "");
+    }
+
+    #[test]
+    fn work_area_centering_matches_the_reported_geometry() {
+        // 2560x1440 monitor with a 75px panel on top. The login window opens
+        // at 900x990 physical (600x660 CSS at dpr 1.5) and the frontend then
+        // fits it to 599x612 CSS (899x918 physical). Both placements must
+        // center exactly in the work area; before the constraint fix the
+        // resize was clamped away and the window was still moved to the
+        // 899x918 target, which left it below and right of its own center.
+        let origin = (0., 75.);
+        let work = (2560., 1365.);
+        assert_eq!(
+            centered_work_area_position(origin, work, (900., 990.)),
+            PhysicalPosition::new(830, 263)
+        );
+        assert_eq!(
+            centered_work_area_position(origin, work, (899., 918.)),
+            PhysicalPosition::new(831, 299)
+        );
+        // Odd differences round half away from zero, not toward the origin.
+        assert_eq!(
+            centered_work_area_position((0., 0.), (101., 101.), (50., 50.)),
+            PhysicalPosition::new(26, 26)
+        );
     }
 
     #[test]
