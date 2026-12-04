@@ -4,14 +4,10 @@ use std::{
     fs::{self, OpenOptions},
     io::Write,
     path::Path,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex, OnceLock,
-    },
-    thread::{self, JoinHandle},
+    sync::{Mutex, OnceLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
@@ -346,63 +342,6 @@ pub async fn run_network_diagnostics(
         remember_diagnostic_run(&mut runs, &run_id, status);
     }
     Ok(result)
-}
-
-pub struct SystemMonitor {
-    stop: Arc<AtomicBool>,
-    worker: Mutex<Option<JoinHandle<()>>>,
-}
-
-impl SystemMonitor {
-    pub fn stop(&self) -> Result<(), String> {
-        self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self
-            .worker
-            .lock()
-            .map_err(|_| "network monitor lock poisoned")?
-            .take()
-        {
-            worker.join().map_err(|_| "network monitor panicked")?;
-        }
-        Ok(())
-    }
-}
-
-/// The official frontend only needs to know whether the process believes it is
-/// online. Connectivity failures surface through the real HTTP/Socket.IO calls,
-/// so this monitor reports `internetAccess: true` once at startup.
-pub fn start_network_monitor(app: AppHandle) -> Result<SystemMonitor, String> {
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_thread = stop.clone();
-    let worker = thread::Builder::new()
-        .name("wuwa-network".into())
-        .spawn(move || {
-            let mut reported = false;
-            while !stop_thread.load(Ordering::Acquire) {
-                if !reported {
-                    if let Err(error) = app.emit(
-                        "cat-native-network-status-changed",
-                        json!({"internetAccess": true}),
-                    ) {
-                        eprintln!("native network event failed: {error}");
-                    }
-                    reported = true;
-                }
-                // Sleep in short slices so shutdown does not wait for the full
-                // status interval.
-                for _ in 0..50 {
-                    if stop_thread.load(Ordering::Acquire) {
-                        return;
-                    }
-                    thread::sleep(Duration::from_millis(100));
-                }
-            }
-        })
-        .map_err(|e| e.to_string())?;
-    Ok(SystemMonitor {
-        stop,
-        worker: Mutex::new(Some(worker)),
-    })
 }
 
 pub fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Option<Result<Value, String>> {

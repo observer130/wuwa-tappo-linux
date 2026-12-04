@@ -150,7 +150,6 @@ pub fn run() {
             app.manage(storage::CounterStore::new(data_dir.join("counters.json")));
             menu::setup(&handle)?;
             shortcuts::setup(&handle)?;
-            app.manage(system::start_network_monitor(handle.clone())?);
             windows::setup(&handle)?;
             // The official frontend asks the host to flush click counts and to
             // close its socket before quitting, then waits for the matching
@@ -182,11 +181,6 @@ pub fn run() {
     app.run(move |app, event| {
         if let tauri::RunEvent::Exit = event {
             socket::shutdown(app);
-            if let Some(monitor) = app.try_state::<system::SystemMonitor>() {
-                if let Err(error) = monitor.stop() {
-                    eprintln!("Network monitor shutdown failed: {error}");
-                }
-            }
             if let Err(error) = app.state::<input::InputMonitor>().stop() {
                 eprintln!("Input shutdown failed: {error}");
             }
