@@ -24,7 +24,6 @@ pub const COMMANDS: &[&str] = &[
     "close_oss_notice_window",
     "close_panel_window",
     "close_update_window",
-    "ensure_main_taskbar_icon",
     "exit_app",
     "exit_maintenance_app",
     "finish_main_window_monitor_switch",
@@ -1469,9 +1468,6 @@ pub fn dispatch(
                 return Err("Unsupported cursor".into());
             }
             apply_cursor_command(app, kind)?;
-        }
-        "ensure_main_taskbar_icon" => {
-            main_window(app)?.set_skip_taskbar(false).map_err(err)?;
         }
         "set_main_skip_taskbar" => {
             let skip = args

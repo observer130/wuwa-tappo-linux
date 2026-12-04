@@ -19,7 +19,7 @@ test('every official runtime command has a Linux handler', async () => {
 
 test('taskbar sync and maintenance exit are handled without a native menu', async () => {
   const windows = await readFile(new URL('src-tauri/src/windows.rs', root), 'utf8');
-  for (const command of ['set_main_skip_taskbar', 'ensure_main_taskbar_icon', 'exit_maintenance_app', 'report_webview_metrics']) {
+  for (const command of ['set_main_skip_taskbar', 'exit_maintenance_app', 'report_webview_metrics']) {
     assert.ok(windows.includes(`"${command}"`), `${command} is not registered`);
   }
   assert.match(windows, /set_skip_taskbar\(skip\)/);
