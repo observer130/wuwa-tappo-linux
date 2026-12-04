@@ -26,6 +26,14 @@ test('taskbar sync and maintenance exit are handled without a native menu', asyn
   assert.doesNotMatch(windows, /\[cfg\(target_os = "macos"\)\]/);
 });
 
+test('every safe-area field in the contract is present in the native response', async () => {
+  const windows = await readFile(new URL('src-tauri/src/windows.rs', root), 'utf8');
+  const entry = contract.commands.find(item => item.name === 'get_main_desktop_safe_area');
+  for (const field of Object.keys(entry.response.properties)) {
+    assert.ok(windows.includes(`"${field}"`), `${field} is missing from the native safe-area response`);
+  }
+});
+
 test('injected runtime scripts are Linux builds with platform-neutral file names', async () => {
   const windows = await readFile(new URL('src-tauri/src/windows.rs', root), 'utf8');
   assert.match(windows, /scripts\/websocket\.js/);

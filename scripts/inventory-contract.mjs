@@ -1,12 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-
-const upstreamLock = JSON.parse(fs.readFileSync(new URL('../upstream-cn.json', import.meta.url), 'utf8'));
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
+const upstreamLock = JSON.parse(fs.readFileSync(new URL('../upstream-cn.json', import.meta.url), 'utf8'));
 const require = createRequire(import.meta.url);
-const { parse } = require(process.env.WUWA_ACORN_PATH || 'acorn');
+const { parse } = require('acorn');
 const unknown = Symbol('unknown');
 const roles = new Set(['invoke', 'invoke$1', 'listen', 'listen$1', 'once', 'emit', 'emitTo']);
 const number = { type: 'number' }, string = { type: 'string' }, boolean = { type: 'boolean' };
@@ -27,7 +26,7 @@ function commandContractsFor(clickCacheEnvironment) {
     get_boot_diagnostics: { response: object({ system: optional({ type: 'object' }), runtime: optional({ type: 'object' }), cpu: optional({ type: 'object' }), memory: optional({ type: 'object' }), gpus: optional({ type: 'array' }), display_names: optional({ type: 'array' }) }) },
     get_installed_app_locale: { request: object({ domestic: boolean }), response: string },
     get_installer_launch_mode: { response: object({ otaUpdate: boolean }) },
-    get_main_desktop_safe_area: { response: object({ insets, autoHideEdge: { anyOf: [{ type: 'null' }, { type: 'string', enum: ['left', 'top', 'right', 'bottom'] }] }, foregroundFullscreen: boolean }) },
+    get_main_desktop_safe_area: { response: object({ insets, autoHideEdge: { anyOf: [{ type: 'null' }, { type: 'string', enum: ['left', 'top', 'right', 'bottom'] }] }, foregroundFullscreen: boolean, foregroundApplicationFullscreen: boolean }), notes: 'foregroundApplicationFullscreen tells the frontend the foreground window itself is fullscreen (game mode); foregroundFullscreen matches the official EWMH probe.' },
     get_main_taskbar_insets: { response: insets },
     get_maintenance_notice_payload: { response: { anyOf: [{ type: 'null' }, { type: 'object' }] } },
     get_preferred_system_ui_languages: { response: { type: 'array', items: string } },
@@ -186,6 +185,17 @@ function resolveBindingRole(binding, modules, seen = new Set()) {
     if (nativeModule) return binding.accessPath[0].replace(/\$1$/, '');
   }
   return null;
+}
+
+// The official bundles also hand a bound alias to a resolver helper and call
+// the result, e.g. `n(F)("exit_maintenance_app")` inside a Vue render function.
+// Resolve that curried form to the alias role so commands reached only this way
+// are not silently dropped from the inventory.
+function wrappedCalleeRole(callee, scope, modules) {
+  if (callee.type !== 'CallExpression' || callee.arguments.length !== 1) return null;
+  const argument = callee.arguments[0];
+  if (argument.type !== 'Identifier') return null;
+  return resolveBindingRole(lookup(argument.name, scope), modules);
 }
 
 function staticValue(node, scope, seen = new Set()) {
@@ -373,11 +383,18 @@ export function inventoryAssets(assetDirectory) {
     function visit(node) {
       if (node.type === 'CallExpression') {
         const scope = module.nodeScopes.get(node);
-        const role = node.callee.type === 'Identifier' ? resolveBindingRole(lookup(node.callee.name, scope), modules) : null;
+        const direct = node.callee.type === 'Identifier' ? resolveBindingRole(lookup(node.callee.name, scope), modules) : null;
+        const wrapped = direct ? null : wrappedCalleeRole(node.callee, scope, modules);
+        const role = direct || wrapped;
         if (role) {
           const nameIndex = role === 'emitTo' ? 1 : 0;
           const name = staticValue(node.arguments[nameIndex], scope);
-          const site = { ...anchor(node, module), callee: node.callee.name, role };
+          const site = {
+            ...anchor(node, module),
+            callee: node.callee.type === 'Identifier' ? node.callee.name : node.callee.callee.name,
+            role,
+            ...(wrapped ? { wrapped: true } : {}),
+          };
           const command = role === 'invoke';
           if (typeof name === 'string') {
             const targetMap = command ? commandMap : eventMap;
@@ -408,6 +425,8 @@ export function inventoryAssets(assetDirectory) {
   for (const entry of eventMap.values()) Object.assign(entry, nativeEventContracts[entry.name] || {
     payload: { type: 'opaque', evidence: 'Forwarded between frontend windows; callSites retain producer expression and consumer field reads.' },
   });
+  // Only the GLOBAL build carries the deep-link OAuth route; upstream-cn.json
+  // pins the CN bundle, where both lookups miss and the scheme stays absent.
   const authCallbackScheme = commandMap.has('plugin:deep-link|get_current') && eventMap.has('deep-link://new-url')
     ? staticValue({ type: 'CallExpression', callee: { type: 'Identifier', name: 'getOverseasAuthScheme' }, arguments: [] }, metadata.entry.root)
     : null;
