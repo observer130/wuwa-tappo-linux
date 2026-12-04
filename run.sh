@@ -41,6 +41,8 @@ if ! id -nG | tr ' ' '\n' | grep -qx input \
   && getent group input >/dev/null 2>&1; then
   STARTED="${LOCK}.started"
   rm -f "$STARTED"
+  # newgrp starts a fresh shell: restate the working directory and the X11
+  # environment instead of relying on what this shell exported.
   if newgrp input -c "cd \"$DIR\" && : > \"$STARTED\" && GDK_BACKEND=x11 WEBKIT_FORCE_COMPOSITING_MODE=1 exec \"$BIN\" 9>&-"; then
     rm -f "$STARTED"
     exit 0

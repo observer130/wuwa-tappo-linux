@@ -13,9 +13,10 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::Write,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
 };
@@ -172,16 +173,43 @@ impl Shortcuts {
     }
 }
 
+static WRITE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
 fn persist(path: &Path, value: &Value) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|error| format!("shortcut_config_write_failed: {error}"))?;
     }
-    let temporary = path.with_extension("json.tmp");
+    // Replace atomically, like the counter store: a crash mid-write must not
+    // leave the settings panel reading a truncated shortcut table.
+    let temporary = path.with_extension(format!(
+        "json.{}-{}.tmp",
+        std::process::id(),
+        WRITE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
     let bytes = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
-    fs::write(&temporary, bytes)
-        .map_err(|error| format!("shortcut_config_write_failed: {error}"))?;
-    fs::rename(&temporary, path).map_err(|error| format!("shortcut_config_write_failed: {error}"))
+    let write = || -> Result<(), String> {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&temporary)
+            .map_err(|error| format!("shortcut_config_write_failed: {error}"))?;
+        file.write_all(&bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|error| format!("shortcut_config_write_failed: {error}"))?;
+        fs::rename(&temporary, path)
+            .map_err(|error| format!("shortcut_config_write_failed: {error}"))
+    };
+    let result = write();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
 }
 
 /// Translates an evdev key code into the DOM `KeyboardEvent.keyCode` value the
