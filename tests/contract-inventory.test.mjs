@@ -9,7 +9,7 @@ const contract = JSON.parse(fs.readFileSync(new URL('./contracts.json', import.m
 const runtimeCommands = contract.commands.filter(item => item.kind === 'application' && item.scopes.includes('application-runtime'));
 
 test('CN runtime and Windows installer have separate exhaustive inventories', () => {
-  assert.equal(runtimeCommands.length, 57);
+  assert.equal(runtimeCommands.length, 58);
   assert.equal(contract.commands.filter(item => item.kind === 'application' && item.scopes.includes('windows-installer')).length, 9);
   assert.equal(contract.commands.filter(item => item.kind === 'plugin').length, 116);
   assert.equal(contract.events.length, 70);
@@ -27,6 +27,20 @@ test('CN runtime and Windows installer have separate exhaustive inventories', ()
     assert.deepEqual(item.scopes, ['application-runtime']);
   }
   assert.ok(contract.commands.find(item => item.name === 'start_silent_nsis_install').scopes.every(scope => scope === 'windows-installer'));
+});
+
+test('commands reached through a wrapped invoke alias are still inventoried', () => {
+  const exit = contract.commands.find(item => item.name === 'exit_maintenance_app');
+  assert.ok(exit, 'exit_maintenance_app is missing from the CN inventory');
+  assert.ok(exit.callSites.some(site => site.wrapped === true && site.role === 'invoke'));
+  assert.ok(exit.callSites.some(site => /^n\(F\)\("exit_maintenance_app"\)$/.test(site.source)));
+});
+
+test('safe area response schema documents every field the native side returns', () => {
+  const entry = contract.commands.find(item => item.name === 'get_main_desktop_safe_area');
+  for (const field of ['insets', 'autoHideEdge', 'foregroundFullscreen', 'foregroundApplicationFullscreen']) {
+    assert.ok(Object.hasOwn(entry.response.properties, field), `${field} is missing from the response contract`);
+  }
 });
 
 test('all command and event evidence preserves JavaScript and UTF-8 byte ranges', () => {

@@ -608,6 +608,40 @@
       }
     },
     {
+      "name": "exit_maintenance_app",
+      "kind": "application",
+      "scopes": [
+        "application-runtime"
+      ],
+      "callSites": [
+        {
+          "file": "index-Ce9dLSSq.js",
+          "charRange": [
+            10733,
+            10761
+          ],
+          "byteRange": [
+            10811,
+            10839
+          ],
+          "line": 2,
+          "function": null,
+          "source": "n(F)(\"exit_maintenance_app\")",
+          "context": "\":A.value?.titleKey,\"content-group\":A.value?.contentGroup,\"content-key\":A.value?.contentKey,onExit:r[0]||(r[0]=()=>void n(F)(\"exit_maintenance_app\"))},null,8,[\"title-group\",\"title-key\",\"content-group\",\"content-key\"])):n(v)&&n(a)?(m(),Y(Ve,{key:1,detail:n(a),phase:n(u),\"status-text\":n(s),\"progress-percent\":n(d),onConfirm:n(y),onRetry:n(g),onDownload:n(f),onCancel:n(t)},null,8,",
+          "callee": "n",
+          "role": "invoke",
+          "wrapped": true,
+          "arguments": {
+            "type": "undefined"
+          }
+        }
+      ],
+      "response": {
+        "type": "null",
+        "consumption": "await-only"
+      }
+    },
+    {
       "name": "finish_main_window_monitor_switch",
       "kind": "application",
       "scopes": [
@@ -876,9 +910,13 @@
           },
           "foregroundFullscreen": {
             "type": "boolean"
+          },
+          "foregroundApplicationFullscreen": {
+            "type": "boolean"
           }
         }
-      }
+      },
+      "notes": "foregroundApplicationFullscreen tells the frontend the foreground window itself is fullscreen (game mode); foregroundFullscreen matches the official EWMH probe."
     },
     {
       "name": "get_main_taskbar_insets",
