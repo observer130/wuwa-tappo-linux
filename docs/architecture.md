@@ -20,7 +20,7 @@ Wuwa Tappo Linux 由两半组成：**官方静态前端**和**重建的 Linux �
 │   ├─ input.rs    evdev 全局键鼠监听                          │
 │   ├─ socket.rs   官方 WebSocket 原生代理                     │
 │   ├─ storage.rs  点击计数持久化                              │
-│   ├─ system.rs   日志/诊断/自启动/网络状态                    │
+│   ├─ system.rs   日志/诊断/自启动/网络诊断                    │
 │   └─ menu.rs     系统托盘与 Dock 原生菜单                     │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -30,7 +30,7 @@ Wuwa Tappo Linux 由两半组成：**官方静态前端**和**重建的 Linux �
 0. `main.rs` 在 GTK/WebKit 初始化前补齐 `GDK_BACKEND=x11` 与 `WEBKIT_FORCE_COMPOSITING_MODE=1`（已有值时尊重用户设置）。
 1. `lib.rs::run` 先获取进程级实例锁：`XDG_RUNTIME_DIR/wuwa-tappo-linux.instance.lock`（无 `XDG_RUNTIME_DIR` 时回退到 `/tmp/wuwa-tappo-linux-<uid>.instance.lock`）。锁由内核在进程退出时释放，锁 fd 设为 `FD_CLOEXEC`，不会被 WebKit 子进程继承。拿不到锁时直接退出，避免直接运行二进制或绕过 `run.sh` 时出现双实例。退出时在 `RunEvent::Exit` 中释放锁；重启则先释放锁、启动替换进程，再让当前进程退出，避免新实例被实例锁挡掉。
 2. `lib.rs::run` 注册插件、`WindowState`、`InputMonitor`、`SocketState`，安装 IPC 处理器。
-3. `setup` 创建 `CounterStore`，初始化系统托盘/Dock 菜单与网络监视器。托盘不可用时菜单功能降级，关闭主窗口会直接退出。
+3. `setup` 创建 `CounterStore`，初始化系统托盘/Dock 菜单。托盘不可用时菜单功能降级，关闭主窗口会直接退出。
 4. `windows::setup` 创建 `main` 窗口（900×650 初始尺寸），随后按当前显示器铺满，显示并默认开启鼠标穿透。
 5. 启动输入监听线程；若当前用户不在 `input` 组，`get_input_status` 会返回失败，前端显示提示。
 6. 前端上报命中区域后，后端把它们换算为物理像素并写成主窗口的 **XShape input region**。区域外的点击由 XWayland/KWin 直接穿透；输入线程只在指针位于区域内（或 swallow 期间）上报 `mouse-move`，避免 Wayland 下 X11 指针坐标冻结驱动悬停；区域外按键另发一次窗外哨兵移动，防止官方前端用缓存坐标命中桌宠（见「指针穿透与悬停」）。
