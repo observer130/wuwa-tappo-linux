@@ -117,7 +117,6 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_process::init())
         .manage(windows::WindowState::default())
         .manage(instance_lock.clone())
         .manage(input::InputMonitor::new())
