@@ -473,7 +473,11 @@ fn perform_action(app: &AppHandle, action: &str) {
     if let Some(value) = action.strip_prefix("scale:") {
         if let Ok(percent) = value.parse::<u32>() {
             mutate_config(app, |config| config.pet_scale = percent);
-            let _ = app.emit("cat-settings-pet-scale", json!({ "petScale": percent }));
+            // The official frontend applies tray scale/opacity through the
+            // `tray-set-*` listeners (`ot("tray-set-pet-scale", e => Bm(Number(e.payload)))`),
+            // which only the main window registers; `cat-settings-*` is filtered
+            // to the auxiliary windows. The payload is a bare number.
+            let _ = app.emit("tray-set-pet-scale", json!(percent));
             refresh_tray(app);
         }
         return;
@@ -481,7 +485,7 @@ fn perform_action(app: &AppHandle, action: &str) {
     if let Some(value) = action.strip_prefix("opacity:") {
         if let Ok(percent) = value.parse::<u32>() {
             mutate_config(app, |config| config.window_opacity = percent);
-            let _ = app.emit("cat-settings-opacity", json!({ "opacityPercent": percent }));
+            let _ = app.emit("tray-set-window-opacity", json!(percent));
             refresh_tray(app);
         }
         return;
