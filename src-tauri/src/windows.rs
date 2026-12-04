@@ -225,7 +225,8 @@ fn css_to_logical(app: &AppHandle) -> f64 {
 }
 
 /// Scripts every window depends on: the WebSocket bridge and the platform
-/// shims (cookie storage, relaunch, chest timers, ...).
+/// shims (input-group hints, log redaction, webview metrics, suppressed input
+/// events).
 fn initialize(label: &str) -> Result<String, String> {
     let mut initialization = format!(
         "{}\n{}",
@@ -956,6 +957,9 @@ fn desktop_state(
     let foreground = active != 0
         && active_pid != Some(own_pid)
         && x11_property_u32(&connection, active, state_atom).contains(&fullscreen_atom);
+    // X11 only reports one fullscreen state (`_NET_WM_STATE_FULLSCREEN` on the
+    // active window); the official contract asks for foreground and
+    // application fullscreen separately, so both carry the same answer.
     let application_fullscreen = foreground;
 
     let Some(client_list_atom) = x11_intern(&connection, "_NET_CLIENT_LIST") else {

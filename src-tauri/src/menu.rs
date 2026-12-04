@@ -480,17 +480,11 @@ fn perform_action(app: &AppHandle, action: &str) {
         return;
     }
     match action {
-        "bag" | "atlas" | "exchange" | "room" => {
+        "bag" | "atlas" | "exchange" | "room" | "setting" => {
             if !main_is_visible(app) {
                 show_main(app);
             }
             let _ = app.emit("dock-open-panel", action);
-        }
-        "setting" => {
-            if !main_is_visible(app) {
-                show_main(app);
-            }
-            let _ = app.emit("dock-open-panel", "setting");
         }
         "toggle-pet" => {
             let visible = app

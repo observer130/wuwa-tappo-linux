@@ -1,9 +1,9 @@
 //! Probe what cursor the X server is actually displaying.
 //!
 //! XFixes GetCursorImage returns the cursor currently rendered at the
-//! pointer position (serial + geometry + pixels). Used as a diagnostic
-//! during the v4 cursor fix: compare the cursor serial while the fake
-//! pointer hovers the pet vs the desktop.
+//! pointer position (serial + geometry + pixels). Use it to compare the
+//! cursor serial while the pointer hovers the pet versus the desktop when
+//! debugging the GDK-wide cursor handling described in `docs/architecture.md`.
 //!
 //! Usage under Xvfb:
 //!   cargo run --manifest-path src-tauri/Cargo.toml --release --example cursor_probe

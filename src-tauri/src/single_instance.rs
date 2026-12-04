@@ -55,6 +55,10 @@ fn acquire_at(path: &Path) -> io::Result<Option<InstanceLock>> {
         .create(true)
         .truncate(false)
         .mode(0o600)
+        // A lock file is never a symlink: refuse one instead of following a
+        // planted link into another file. Only reachable when
+        // XDG_RUNTIME_DIR is unset and the path falls back to /tmp.
+        .custom_flags(libc::O_NOFOLLOW)
         .open(path)?;
 
     // WebKit spawns child processes. Do not let them inherit the lock fd, or

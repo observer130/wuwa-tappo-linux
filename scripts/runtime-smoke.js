@@ -35,10 +35,10 @@
       const payload = {
         x: position.x + (rect.left + rect.width / 2) * scale,
         y: position.y + (rect.top + rect.height / 2) * scale,
-};
+      };
       await window.__TAURI__.event.emit('mouse-move', payload);
-      await window.__TAURI__.event.emit('mouse-button', { button: 'left', action: 'press', memberId: null });
-      await window.__TAURI__.event.emit('mouse-button', { button: 'left', action: 'release', memberId: null });
+      await window.__TAURI__.event.emit('mouse-button', { button: 'left', action: 'press' });
+      await window.__TAURI__.event.emit('mouse-button', { button: 'left', action: 'release' });
     }
     await new Promise(resolve => setTimeout(resolve, 1500));
     result.passed = result.petVisible;

@@ -252,7 +252,12 @@ impl CounterStore {
                 .and_then(|_| file.sync_all())
                 .map_err(|error| format!("counter_store_sync_failed: {error}"))?;
             fs::rename(&temporary, &self.path)
-                .map_err(|error| format!("counter_store_replace_failed: {error}"))
+                .map_err(|error| format!("counter_store_replace_failed: {error}"))?;
+            // The rename must survive power loss as well, or a reader (or the
+            // exit-time flush) can still see the previous counters.
+            File::open(directory)
+                .and_then(|directory| directory.sync_all())
+                .map_err(|error| format!("counter_store_directory_sync_failed: {error}"))
         })();
         match result {
             Ok(()) => Ok(()),

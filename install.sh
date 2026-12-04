@@ -4,14 +4,18 @@ set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 USER_NAME="${SUDO_USER:-$USER}"
+# `sudo ./install.sh` resets HOME to /root; keep the desktop entry in the real
+# user's home so it shows up in their menu.
+USER_HOME="$(getent passwd "$USER_NAME" | cut -d: -f6 || true)"
+USER_HOME="${USER_HOME:-$HOME}"
 APP_ID="wuwa-tappo-linux"
-DESKTOP_FILE="$HOME/.local/share/applications/$APP_ID.desktop"
-ICON_DIR="$HOME/.local/share/icons/hicolor/256x256/apps"
+DESKTOP_FILE="$USER_HOME/.local/share/applications/$APP_ID.desktop"
+ICON_DIR="$USER_HOME/.local/share/icons/hicolor/256x256/apps"
 ICON_FILE="$ICON_DIR/$APP_ID.png"
 
 if [[ "${1:-}" == "--uninstall" ]]; then
   rm -f "$DESKTOP_FILE" "$ICON_FILE"
-  update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
+  update-desktop-database "$USER_HOME/.local/share/applications" >/dev/null 2>&1 || true
   echo "已移除桌面菜单项。应用数据（登录状态、点击计数、日志）仍在用户目录中，可手动删除。"
   exit 0
 fi
@@ -36,7 +40,7 @@ else
   echo "[ok] 已加入；当前会话可直接用 ./run.sh 启动，重新登录后所有启动方式生效"
 fi
 
-mkdir -p "$HOME/.local/share/applications" "$ICON_DIR"
+mkdir -p "$USER_HOME/.local/share/applications" "$ICON_DIR"
 SOURCE_ICON=""
 for candidate in "$DIR/assets/icon.png" "$DIR/src-tauri/icons/128x128.png" "$DIR/frontend/app-icon.png"; do
   if [[ -f "$candidate" ]]; then SOURCE_ICON="$candidate"; break; fi
@@ -61,7 +65,7 @@ Keywords=wuwa;wuthering waves;desktop pet;
 StartupWMClass=wuwatappo-linux
 DESKTOP
 chmod +x "$DESKTOP_FILE"
-update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
+update-desktop-database "$USER_HOME/.local/share/applications" >/dev/null 2>&1 || true
 
 echo
 echo "安装完成。启动："
