@@ -188,6 +188,8 @@ ldconfig -p | grep -E 'ayatana-appindicator|libappindicator3'
 
 若缺失，安装 `libayatana-appindicator3-1`（Debian/Ubuntu）或 `libappindicator-gtk3`（Arch/Fedora）后重启应用。GNOME 需要 AppIndicator/KStatusNotifierItem 扩展；KDE、XFCE、Cinnamon 等通常自带支持。托盘不可用时应用会自动禁用“关闭到托盘”，关闭主窗口会直接退出。
 
+Linux 托盘后端（libappindicator）不向应用上报图标点击事件，因此左键点击托盘图标不会唤回主窗口，只有右键菜单生效：菜单里的背包/图鉴/合成/联机/设置项会在弹出对应面板前先显示主窗口。隐藏到托盘后也可以按 F9 唤回。
+
 ## 预编译包报 `GLIBC_2.39 not found`
 
 发布包在 Ubuntu 24.04 构建。Ubuntu 22.04、Debian 12 等旧系统请从源码构建（见 [building.md](building.md)），或使用更新的发行版。

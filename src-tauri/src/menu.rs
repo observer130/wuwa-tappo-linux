@@ -15,7 +15,7 @@ use tauri::{
         CheckMenuItem, IsMenuItem, Menu as TauriMenu, MenuEvent, MenuItem, PredefinedMenuItem,
         Submenu,
     },
-    tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
+    tray::{TrayIcon, TrayIconBuilder},
     AppHandle, Emitter, Manager, Wry,
 };
 
@@ -147,12 +147,14 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
             return Ok(());
         }
     };
+    // tray-icon's Linux backend (libappindicator) never reports icon events, so
+    // there is deliberately no click handler: the menu is the tray entry point,
+    // and its bag/atlas/exchange/room/setting items also un-hide a hidden main
+    // window. See docs/troubleshooting.md.
     let tray = match TrayIconBuilder::<Wry>::with_id(TRAY_ID)
         .icon(icon)
         .menu(&menu)
-        .show_menu_on_left_click(true)
         .on_menu_event(handle_menu_event)
-        .on_tray_icon_event(handle_tray_event)
         .build(app)
     {
         Ok(tray) => tray,
@@ -434,19 +436,6 @@ fn handle_menu_event(app: &AppHandle, event: MenuEvent) {
         _ => return,
     };
     perform_action(app, action);
-}
-
-fn handle_tray_event(tray: &TrayIcon<Wry>, event: TrayIconEvent) {
-    if matches!(
-        event,
-        TrayIconEvent::Click {
-            button: MouseButton::Left,
-            button_state: MouseButtonState::Up,
-            ..
-        }
-    ) {
-        show_main(tray.app_handle());
-    }
 }
 
 pub(crate) fn main_is_visible(app: &AppHandle) -> bool {
