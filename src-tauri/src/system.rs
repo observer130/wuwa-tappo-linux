@@ -9,7 +9,6 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 use tauri_plugin_autostart::ManagerExt;
-use tauri_plugin_opener::OpenerExt;
 use url::Url;
 
 const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
@@ -383,14 +382,6 @@ pub fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Option<Result<V
                 .map_err(|e| e.to_string()),
             None => Err("set_elevated_autostart requires boolean enabled".into()),
         },
-        "open_app_log_dir" => (|| -> Result<Value, String> {
-            let directory = app.path().app_log_dir().map_err(|e| e.to_string())?;
-            fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-            app.opener()
-                .open_path(directory.to_string_lossy().into_owned(), None::<&str>)
-                .map(|_| Value::Null)
-                .map_err(|e| e.to_string())
-        })(),
         _ => return None,
     };
     Some(result)

@@ -363,11 +363,6 @@ pub fn resume_input_monitor(app: AppHandle) -> Result<InputStatus, String> {
     start(app)
 }
 
-#[tauri::command]
-pub fn request_input_access(app: AppHandle) -> Result<InputStatus, String> {
-    start(app)
-}
-
 #[repr(C)]
 struct InputEvent {
     time: libc::timeval,

@@ -25,7 +25,6 @@ const SYSTEM_COMMANDS: &[&str] = &[
     "is_internal_testing_build",
     "is_elevated_autostart_enabled",
     "set_elevated_autostart",
-    "open_app_log_dir",
 ];
 
 fn handle(invoke: Invoke) -> bool {
@@ -77,7 +76,6 @@ fn handle(invoke: Invoke) -> bool {
         shortcuts::set_app_shortcuts,
         shortcuts::set_shortcut_capture,
         input::get_input_status,
-        input::request_input_access,
         input::resume_input_monitor,
         socket::native_ws_connect,
         socket::native_ws_send,
