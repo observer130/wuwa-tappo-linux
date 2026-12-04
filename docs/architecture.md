@@ -60,6 +60,8 @@ Wuwa Tappo Linux 由两半组成：**官方静态前端**和**重建的 Linux �
 - 前端通过 `set_main_hit_region` 上报 CSS 像素矩形：
   - `regions`：需要接收鼠标的区域。
   - `input_regions`：输入专用区域；联机时带 `memberId` 的角色命中区域，`chest_only_input` 时为奖励按钮。
+  - `update_native_input`：本次 payload 是否携带可用的 `input_regions`；为 false 时保留上一次的输入区域。
+  - `nativeInput`：官方发给 Windows 后端的「是否处于原生输入模式」提示。移植版没有该模式切换（全局输入始终由 evdev 线程提供），忽略此字段；是否替换 `input_regions` 只看 `update_native_input`。
   - `window_passthrough`：整窗穿透开关。
   - `chest_only_input`：游戏模式中宝箱就绪时，官方前端把 `input_regions` 收窄到奖励按钮；原生层据此让 XShape 跟随 `input_regions`，此时 `window_passthrough` 仍为 false。
 - 原生后端按状态选择 `regions` 或 `input_regions` 通过 XShape 设为 `ShapeInput`：`window_passthrough` 或 `chest_only_input` 为 true 时用 `input_regions`，否则用 `regions`；`set_main_swallow_mouse(true)` 时临时扩成全窗口，`set_main_force_cursor_ignore(true)` 只记账、不清空区域（见「指针穿透与悬停」）。
@@ -114,6 +116,7 @@ Linux 上 GTK 可能通过 XSettings 应用 1.25/1.5 等分数缩放，而 Tauri
 ## 计数与日志
 
 - `storage.rs` 按 `environment` 和 `cuid` 分桶保存按键/点击计数；写入使用临时文件 + `fsync` + `rename`，目录 0700、文件 0600。
+- 点击计数的全局来源：Windows 原版由原生层发 `global-clap-mouse` 事件、或在 `mouse-button` payload 里带 `countedGlobally` 去重；移植版两条通道都没有，`mouse-button` 一律不带该字段，官方前端的 `e.payload.countedGlobally||（计数 + 宠物反应）` 回退分支负责计数。桌宠窗口外的点击照常经 evdev 上报并计数，也不会重复计数。
 - 计数上限为 JavaScript 安全整数 `2^53-1`，超出直接报错而不是静默截断。
 - `system.rs` 对日志做 URL 查询串、token、Cookie、Authorization、Bearer 等脱敏；单文件超过 2 MiB 滚动为 `app.log.1`。
 - `reset_local_data`（设置页“清除全部本地缓存”）先按 `environment`/`cuid` 把重置前的总点击数写入 `reset_archive`，再清空该环境的计数与快捷键配置，并写入 `.reset-pending` 标记后重启；下次启动在创建 WebView 之前删除 WebKit 的缓存与 LocalStorage（保留计数与日志），再次登录时 `load_reset_click_archive` 返回存档值，前端据此恢复总点击数。
@@ -126,7 +129,7 @@ Linux 上 GTK 可能通过 XSettings 应用 1.25/1.5 等分数缩放，而 Tauri
   └─ scripts/extract-assets.mjs   解析 PE + Brotli 资源表，静态提取，不执行安装包
        └─ frontend/               原始官方前端（不入库）
             └─ scripts/prepare-frontend.mjs
-                 ├─ frontend-patches.mjs   SDK HTTPS / 登录就绪 / 宝箱计时 / 关于页 / 语言 / 登录态存储 / 登录恢复重试 / 桌宠光标跟随前端命令
+                 ├─ frontend-patches.mjs   SDK HTTPS / 登录就绪 / 宝箱计时 / 关于页 / 语言 / 登录态存储 / 登录恢复重试 / 重启 / 桌宠光标跟随前端命令
                  └─ build/frontend/        嵌入二进制的最终前端（不入库）
 ```
 

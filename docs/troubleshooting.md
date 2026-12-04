@@ -117,6 +117,13 @@ chest-only 模式（游戏模式中宝箱就绪）把主窗口输入区域收窄
 
 纯 Wayland 原生后端尚未实现，欢迎提交适配 PR。
 
+## 拔插显示器或改分辨率后窗口位置不对
+
+官方 Windows 版由原生层监听显示变化并向面板窗口广播 `cat-display-switched`，前端收到后重新排布。Linux 移植没有等价的显示变化监听，因此：
+
+- 拔插显示器、切换分辨率或合并/拆分显示器后，已经打开的 面板/登录/关于/更新 窗口不会自动重新居中或重排；关闭后重新打开即可（打开时会按主窗所在显示器居中）。
+- 官方 `sync_main_window_to_current_monitor` 在移植版里只把主窗设为「所有工作区可见」，不会把窗口搬到另一台显示器，主窗停留在原位置。需要换屏幕时直接把桌宠拖过去（拖动移动的就是原生窗口）。
+
 ## 登录框没有最近账号下拉
 
 历史下拉是移植层补充能力，依赖官方登录表单的固定锚点（账号框 `anchor-account`、手机号框 `anchor-phone`）和 SDK 的 `onLoginSuccessful` 事件；官方前端升级后若输入框 id 或渲染时机变化，脚本会静默降级为没有下拉，登录本身不受影响。排查顺序：
@@ -193,6 +200,12 @@ Linux 托盘后端（libappindicator）不向应用上报图标点击事件，�
 ## 预编译包报 `GLIBC_2.39 not found`
 
 发布包在 Ubuntu 24.04 构建。Ubuntu 22.04、Debian 12 等旧系统请从源码构建（见 [building.md](building.md)），或使用更新的发行版。
+
+## 应用内更新提示从不出现
+
+官方安装版靠 NSIS 安装器完成更新与卸载（`get_installer_launch_mode`、`inspect_install_directory`、`is_installed_app_running`、`get_silent_nsis_status`、`start_silent_nsis_install`、`get_silent_nsis_uninstall_status`、`start_silent_nsis_uninstall`、`launch_installed_app`、`exit_installed_app` 等命令）。Linux 包由 `npm run package` 产生，没有 NSIS 等价步骤，这些命令也没有原生实现；`check_app_update` 固定返回 `null`，前端因此不会提示更新，更新窗口只在维护公告时出现。
+
+升级方式是下载新版 tar.gz 覆盖安装（见 [README](../README.md) 的安装步骤），本地配置与点击计数保存在应用数据目录，覆盖不会丢失。
 
 ## 彻底重置
 
