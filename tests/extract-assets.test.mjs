@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { access, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { brotliCompressSync } from 'node:zlib';
 import { extractAssets, findAssetEntries, findEmbeddedNsis, inspectStaticReferences, readPe, safeAssetPath, selectEmbeddedPayload } from '../scripts/extract-assets.mjs';
+
+const productionFrontend = path.resolve(import.meta.dirname, '../frontend');
+const hasProductionFrontend = await access(productionFrontend).then(() => true, () => false);
 
 function fixture(assets) {
   const bytes = Buffer.alloc(8192);
@@ -113,8 +116,10 @@ test('finds embedded NSIS by PE section end and bounded NSIS header', () => {
   assert.throws(() => findEmbeddedNsis(bytes), /No structurally valid/);
 });
 
-test('all static references in the recovered production frontend exist', async () => {
-  const root = path.resolve(import.meta.dirname, '../frontend');
+test('all static references in the recovered production frontend exist', {
+  skip: hasProductionFrontend ? false : 'frontend/ is not extracted; run npm run sync-upstream first',
+}, async () => {
+  const root = productionFrontend;
   const entries = [];
   async function visit(directory) {
     for (const item of await readdir(directory, { withFileTypes: true })) {
