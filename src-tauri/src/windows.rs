@@ -1634,12 +1634,11 @@ fn reset_local_data(app: &AppHandle, args: &Value) -> Result<Value, String> {
         .ok_or("Invalid failureMessage")?;
 
     let store = app.state::<crate::storage::CounterStore>();
-    store.save_reset_archive(
+    store.archive_and_reset(
         environment,
         cuid,
         local_count.max(cumulative_count.unwrap_or(0)),
     )?;
-    store.reset_environment(environment)?;
     crate::shortcuts::reset(app)?;
 
     // WebKit's clear call is asynchronous and the WebView keeps running until
