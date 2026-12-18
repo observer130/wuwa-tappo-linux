@@ -61,7 +61,6 @@ npm run upstream:update
 npm run icons
 npm run prepare:frontend
 cargo build --release --locked --manifest-path src-tauri/Cargo.toml
-mkdir -p bin && cp src-tauri/target/release/wuwatappo-linux bin/
 npm run package
 ```
 

@@ -59,8 +59,6 @@ node scripts/extract-assets.mjs \
 npm run icons              # 从 frontend/app-icon.png 生成 Tauri 图标
 npm run prepare:frontend   # 复制到 build/frontend 并打 Linux 补丁
 cargo build --release --locked --manifest-path src-tauri/Cargo.toml
-mkdir -p bin
-cp src-tauri/target/release/wuwatappo-linux bin/
 npm run package            # 生成 dist/wuwa-tappo-linux-<version>-x86_64.tar.gz
 ```
 

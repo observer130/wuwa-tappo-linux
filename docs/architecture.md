@@ -28,7 +28,7 @@ Wuwa Tappo Linux 由两半组成：**官方静态前端**和**重建的 Linux �
 ## 启动流程
 
 0. `main.rs` 在 GTK/WebKit 初始化前补齐 `GDK_BACKEND=x11` 与 `WEBKIT_FORCE_COMPOSITING_MODE=1`（已有值时尊重用户设置）。
-1. `lib.rs::run` 先获取进程级实例锁：`XDG_RUNTIME_DIR/wuwa-tappo-linux.instance.lock`（无 `XDG_RUNTIME_DIR` 时回退到 `/tmp/wuwa-tappo-linux-<uid>.instance.lock`）。锁由内核在进程退出时释放，锁 fd 设为 `FD_CLOEXEC`，不会被 WebKit 子进程继承。拿不到锁时直接退出，避免直接运行二进制或绕过 `run.sh` 时出现双实例。退出时在 `RunEvent::Exit` 中释放锁；重启则先释放锁、启动替换进程，再让当前进程退出，避免新实例被实例锁挡掉。
+1. `lib.rs::run` 先获取进程级实例锁：`XDG_RUNTIME_DIR/wuwa-tappo-linux.instance.lock`（无 `XDG_RUNTIME_DIR` 时回退到 `/tmp/wuwa-tappo-linux-<uid>.instance.lock`）。锁由内核在进程退出时释放，锁 fd 设为 `FD_CLOEXEC`，不会被 WebKit 子进程继承。拿不到锁时直接退出，避免直接运行二进制或绕过 `run.sh` 时出现双实例。退出时由统一生命周期清理并释放锁；重启则在启动替换进程前释放锁，避免新实例被实例锁挡掉，启动失败时重新获取锁并保留当前进程。
 2. `lib.rs::run` 注册插件、`WindowState`、`InputMonitor`、`SocketState`，安装 IPC 处理器。
 3. `setup` 创建 `CounterStore`，初始化系统托盘/Dock 菜单。托盘不可用时菜单功能降级，关闭主窗口会直接退出。
 4. `windows::setup` 创建 `main` 窗口（900×650 初始尺寸），随后按当前显示器铺满，显示并默认开启鼠标穿透。
@@ -38,7 +38,7 @@ Wuwa Tappo Linux 由两半组成：**官方静态前端**和**重建的 Linux �
 
 `main` 之外的所有窗口都是按需创建、关闭时仅 `hide`，再次打开复用实例。主窗口关闭时，如果托盘创建成功则隐藏到托盘；托盘菜单的“退出”会走前端 `quitApp` 的保存计数/断开 Socket 流程。托盘不可用或创建失败时关闭主窗口直接退出，避免留下无法唤出的后台进程和单实例锁。`F9` 在窗口隐藏到托盘时也会恢复窗口。登录窗口通过 `login_window_ready` + `login-modal-open` 事件避免首帧竞态。
 
-退出与重启由原生层结束进程。前端 `quitApp` / `restartApp` 先发 `cat-persist-clicks-before-exit` 与 `cat-disconnect-socket-before-exit` 并等待对应的 `done` 事件；后端立即回 `cat-persist-clicks-done`（点击计数由前端在每次上报成功时写盘）并在 `cat-disconnect-socket-before-exit` 时关闭 Socket，再回 `cat-disconnect-socket-done`。随后 `exit_app` / `restart_app` 隐藏窗口，在独立线程中等待 100 ms 后调用 `std::process::exit(0)`：在 GTK 事件回调里同步走 Tauri 的优雅退出会在 WebKitGTK teardown 阶段卡死，现有的关闭窗口路径也使用同一方式。重启会先释放单实例锁并 spawn 当前可执行文件，再退出当前进程。
+退出与重启由原生层结束进程。前端 `quitApp` / `restartApp` 先发 `cat-persist-clicks-before-exit` 与 `cat-disconnect-socket-before-exit` 并等待对应的 `done` 事件；后端立即回 `cat-persist-clicks-done`（点击计数由前端在每次上报成功时写盘）并在 `cat-disconnect-socket-before-exit` 时关闭 Socket，再回 `cat-disconnect-socket-done`。随后 `exit_app` / `restart_app` 隐藏窗口，在独立线程中等待 100 ms 后按“关闭 Socket → 停止输入监听 → 释放单实例锁”的顺序清理并调用 `std::process::exit(0)`；`RunEvent::Exit` 复用同一幂等清理。在 GTK 事件回调里同步走 Tauri 的优雅退出会在 WebKitGTK teardown 阶段卡死，关闭窗口路径也使用同一方式。所有终止入口由 `lifecycle` 模块统一协调，首个退出或重启请求生效，重复请求被忽略；重启只有在替换进程启动成功后才退出当前进程，启动失败会重新获取单实例锁、继续运行并向调用方返回错误。
 
 ## 命令路由
 
@@ -91,6 +91,7 @@ Linux 上 GTK 可能通过 XSettings 应用 1.25/1.5 等分数缩放，而 Tauri
   - 模拟扳机（`ABS_Z`/`ABS_RZ`，兼容 `ABS_GAS`/`ABS_BRAKE`）超过轴范围中点时发一次 `gamepad-button-press`，松手不发 release。
 - 指针位置通过独立的 XCB 连接查询 X11 根窗口，避免 Tao/GDK 在后台线程返回启动时的缓存坐标。输入区域生效后，指针位于桌宠上时 XWayland 会持续更新该坐标。
 - 鼠标移动以 33 ms 节流轮询：`pointer_inside`（指针位于主窗口输入区域，由 GDK enter/leave 通知维护）为真时上报实时采样；区域外一律不转发移动（冻结采样不是真值，其他 X 窗口上的实时采样按本窗口 CSS 空间命中测试会点亮幻影悬停），只做辅助窗口判定与自动恢复检测，区域外按键的伴随移动改用窗外哨兵坐标。自最近一次 leave 起没有指针运动、且采样落回当前生效命中区域内时，自动恢复 `pointer_inside`（KWin 在区域重新盖住静止指针时不会重发 enter）。swallow（拖动/点击转发）期间即使指针离开普通命中区域也使用实时坐标。
+- 输入线程只读取主线程发布的窗口几何、WebKit DPR 与光标快照，不在工作线程调用会派发到 GTK 主循环的 Tauri 窗口 getter；主线程停止监听时只发出停止信号，由独立回收线程 join，避免主线程与输入线程互相等待。
 - 按键去重、鼠标按下状态与手柄按住状态由后端维护，避免重复计数。
 - 需要 `input` 组读权限；失败时前端显示可恢复提示，并提供 `resume_input_monitor`。
 
