@@ -45,6 +45,174 @@ fn is_value_terminator(byte: u8) -> bool {
         )
 }
 
+fn is_url_userinfo_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'-' | b'.'
+                | b'_'
+                | b'~'
+                | b'%'
+                | b'!'
+                | b'$'
+                | b'&'
+                | b'('
+                | b')'
+                | b'*'
+                | b'+'
+                | b','
+                | b';'
+                | b'='
+                | b':'
+        )
+}
+
+fn scan_quoted(bytes: &[u8], start: usize) -> (usize, bool) {
+    let quote = bytes[start];
+    let mut index = start + 1;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' if index + 1 < bytes.len() => index += 2,
+            byte if byte == quote => return (index + 1, true),
+            b'\r' | b'\n' => return (index, false),
+            _ => index += 1,
+        }
+    }
+    (bytes.len(), false)
+}
+
+fn quoted_header_value_range(bytes: &[u8], value_start: usize) -> Option<(usize, usize)> {
+    let quote = *bytes.get(value_start)?;
+    if !matches!(quote, b'"' | b'\'') {
+        return None;
+    }
+    let (after_quote, closed) = scan_quoted(bytes, value_start);
+    if !closed {
+        return Some((value_start + 1, after_quote));
+    }
+    let mut probe = after_quote;
+    while matches!(bytes.get(probe), Some(b' ' | b'\t')) {
+        probe += 1;
+    }
+    if matches!(bytes.get(probe), Some(b';' | b'=')) {
+        return None;
+    }
+    Some((value_start + 1, after_quote - 1))
+}
+
+fn header_value_start(bytes: &[u8], key_end: usize) -> Option<usize> {
+    let mut index = key_end;
+    while matches!(bytes.get(index), Some(b' ' | b'\t' | b'"' | b'\'')) {
+        index += 1;
+    }
+    if !matches!(bytes.get(index), Some(b':' | b'=')) {
+        return None;
+    }
+    index += 1;
+    while matches!(bytes.get(index), Some(b' ' | b'\t')) {
+        index += 1;
+    }
+    Some(index)
+}
+
+fn scan_cookie_header_value(bytes: &[u8], start: usize) -> usize {
+    let mut index = start;
+    let mut last_content = start;
+    let mut separator_before = true;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\r' | b'\n' | b',' | b'}' | b']' | b'>' => break,
+            b';' | b'=' => {
+                index += 1;
+                last_content = index;
+                separator_before = true;
+            }
+            b'"' | b'\'' if separator_before => {
+                let (next, closed) = scan_quoted(bytes, index);
+                if closed {
+                    index = next;
+                    last_content = index;
+                    separator_before = false;
+                } else {
+                    last_content = next;
+                    break;
+                }
+            }
+            b'"' | b'\'' => break,
+            b' ' | b'\t' => {
+                let mut probe = index;
+                while matches!(bytes.get(probe), Some(b' ' | b'\t')) {
+                    probe += 1;
+                }
+                let continues = separator_before || matches!(bytes.get(probe), Some(b';' | b'='));
+                if probe >= bytes.len() || !continues {
+                    break;
+                }
+                index = probe;
+            }
+            _ => {
+                index += 1;
+                last_content = index;
+                separator_before = false;
+            }
+        }
+    }
+    last_content
+}
+
+fn scan_authorization_header_value(bytes: &[u8], start: usize) -> usize {
+    let mut index = start;
+    let mut last_content = start;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.') {
+            index += 1;
+            last_content = index;
+        } else {
+            break;
+        }
+    }
+    let mut allow_space = true;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\r' | b'\n' | b'}' | b']' | b'>' => break,
+            b',' | b';' | b'=' => {
+                index += 1;
+                last_content = index;
+                allow_space = true;
+            }
+            b'"' | b'\'' => {
+                let (next, closed) = scan_quoted(bytes, index);
+                if closed {
+                    index = next;
+                    last_content = index;
+                    allow_space = false;
+                } else {
+                    last_content = next;
+                    break;
+                }
+            }
+            b' ' | b'\t' => {
+                let mut probe = index;
+                while matches!(bytes.get(probe), Some(b' ' | b'\t')) {
+                    probe += 1;
+                }
+                let continues = allow_space || matches!(bytes.get(probe), Some(b',' | b';' | b'='));
+                if probe >= bytes.len() || !continues {
+                    break;
+                }
+                index = probe;
+            }
+            _ => {
+                index += 1;
+                last_content = index;
+                allow_space = false;
+            }
+        }
+    }
+    last_content
+}
+
 fn redact(message: &str) -> String {
     let lower = message.to_ascii_lowercase();
     let bytes = message.as_bytes();
@@ -53,6 +221,23 @@ fn redact(message: &str) -> String {
         let mut from = 0;
         while let Some(offset) = lower[from..].find(scheme) {
             let start = from + offset;
+            let authority_start = start + scheme.len();
+            let mut probe = authority_start;
+            let mut last_at = None;
+            while probe < bytes.len() {
+                let byte = bytes[probe];
+                if byte == b'@' {
+                    last_at = Some(probe);
+                } else if !is_url_userinfo_byte(byte) {
+                    break;
+                }
+                probe += 1;
+            }
+            if let Some(at) = last_at {
+                if at > authority_start {
+                    ranges.push((authority_start, at));
+                }
+            }
             let end = bytes[start..]
                 .iter()
                 .position(|byte| is_value_terminator(*byte) && *byte != b'&')
@@ -64,6 +249,43 @@ fn redact(message: &str) -> String {
                 ranges.push((start + offset, end));
             }
             from = end.max(start + scheme.len());
+        }
+    }
+    for key in ["cookie", "set-cookie", "authorization"] {
+        let mut from = 0;
+        while let Some(offset) = lower[from..].find(key) {
+            let start = from + offset;
+            let key_end = start + key.len();
+            from = key_end;
+            if start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+                continue;
+            }
+            if key_end < bytes.len()
+                && (bytes[key_end].is_ascii_alphanumeric() || bytes[key_end] == b'_')
+            {
+                continue;
+            }
+            let Some(value_start) = header_value_start(bytes, key_end) else {
+                continue;
+            };
+            if value_start >= bytes.len() {
+                continue;
+            }
+            if let Some((redact_start, redact_end)) = quoted_header_value_range(bytes, value_start)
+            {
+                if redact_end > redact_start {
+                    ranges.push((redact_start, redact_end));
+                }
+                continue;
+            }
+            let end = if key == "authorization" {
+                scan_authorization_header_value(bytes, value_start)
+            } else {
+                scan_cookie_header_value(bytes, value_start)
+            };
+            if end > value_start {
+                ranges.push((value_start, end));
+            }
         }
     }
     for key in [
@@ -415,6 +637,105 @@ mod tests {
     #[test]
     fn redaction_escapes_line_breaks() {
         assert_eq!(redact("a\nb"), "a\\nb");
+    }
+
+    #[test]
+    fn redaction_covers_multi_value_and_quoted_cookies() {
+        let cases = [
+            ("Cookie: a=FAKE_A; sid=FAKE_B", &["FAKE_A", "FAKE_B"][..]),
+            (
+                "Set-Cookie: session=FAKE_C; Path=/; HttpOnly; Secure",
+                &["FAKE_C"][..],
+            ),
+            (
+                "cookie:\t first = \"FAKE_D; value\" ;  second='FAKE_E'",
+                &["FAKE_D", "FAKE_E"][..],
+            ),
+            (
+                "\"cookie\": \"a=FAKE_F; sid=FAKE_G\", \"safe\": \"visible\"",
+                &["FAKE_F", "FAKE_G"][..],
+            ),
+            ("Cookie: \"FAKE_H\"; sid=FAKE_I", &["FAKE_H", "FAKE_I"][..]),
+        ];
+        for (input, secrets) in cases {
+            let safe = redact(input);
+            for secret in secrets {
+                assert!(!safe.contains(secret), "{secret} leaked: {safe}");
+            }
+            assert!(safe.contains("[REDACTED]"), "{safe}");
+        }
+        assert_eq!(
+            redact("Cookie: a=FAKE_A; sid=FAKE_B next=visible"),
+            "Cookie: [REDACTED] next=visible"
+        );
+        assert_eq!(
+            redact("\"cookie\": \"a=FAKE_F; sid=FAKE_G\", \"safe\": \"visible\""),
+            "\"cookie\": \"[REDACTED]\", \"safe\": \"visible\""
+        );
+    }
+
+    #[test]
+    fn redaction_covers_authorization_schemes() {
+        let cases = [
+            ("Authorization: Basic FAKE_BASIC", &["FAKE_BASIC"][..]),
+            (
+                "authorization: Bearer FAKE_BEARER",
+                &["FAKE_BEARER"][..],
+            ),
+            (
+                "Authorization: Digest username=\"FAKE_USER\", realm=\"FAKE_REALM\", response=\"FAKE_RESP\"",
+                &["FAKE_USER", "FAKE_REALM", "FAKE_RESP"][..],
+            ),
+            (
+                "Proxy-Authorization: Token FAKE_TOKEN",
+                &["FAKE_TOKEN"][..],
+            ),
+            (
+                "Authorization: Negotiate FAKE_NEG==",
+                &["FAKE_NEG"][..],
+            ),
+            (
+                "\"authorization\":\"Basic FAKE_JSON\",\"safe\":\"visible\"",
+                &["FAKE_JSON"][..],
+            ),
+        ];
+        for (input, secrets) in cases {
+            let safe = redact(input);
+            for secret in secrets {
+                assert!(!safe.contains(secret), "{secret} leaked: {safe}");
+            }
+            assert!(safe.contains("[REDACTED]"), "{safe}");
+        }
+        assert_eq!(
+            redact("Authorization: Basic   FAKE_SPACE next=visible"),
+            "Authorization: [REDACTED] next=visible"
+        );
+        assert_eq!(
+            redact("\"authorization\":\"Basic FAKE_JSON\",\"safe\":\"visible\""),
+            "\"authorization\":\"[REDACTED]\",\"safe\":\"visible\""
+        );
+    }
+
+    #[test]
+    fn redaction_covers_url_userinfo() {
+        let safe = redact(
+            "GET https://user:FAKE_PASS@example.com/path?token=FAKE_Q \
+             https://FAKE_USER@example.com wss://FAKE_WS@host/socket",
+        );
+        for secret in ["user:FAKE_PASS", "FAKE_Q", "FAKE_USER", "FAKE_WS"] {
+            assert!(!safe.contains(secret), "{secret} leaked: {safe}");
+        }
+        assert!(safe.contains("https://[REDACTED]@example.com/path"));
+        assert!(safe.contains("https://[REDACTED]@example.com "));
+        assert!(safe.contains("wss://[REDACTED]@host/socket"));
+        assert_eq!(
+            redact("See \"https://user:FAKE@example.com/path\""),
+            "See \"https://[REDACTED]@example.com/path\""
+        );
+        assert_eq!(
+            redact("https://user:p@ss@example.com/path"),
+            "https://[REDACTED]@example.com/path"
+        );
     }
 
     #[test]
