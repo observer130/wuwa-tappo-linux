@@ -29,7 +29,7 @@ Wuwa Tappo Linux 由两半组成：**官方静态前端**和**重建的 Linux �
 ## 启动流程
 
 0. `main.rs` 在 GTK/WebKit 初始化前补齐 `GDK_BACKEND=x11` 与 `WEBKIT_FORCE_COMPOSITING_MODE=1`（已有值时尊重用户设置）。
-1. `lib.rs::run` 先获取进程级实例锁：`XDG_RUNTIME_DIR/wuwa-tappo-linux.instance.lock`（无 `XDG_RUNTIME_DIR` 时回退到 `/tmp/wuwa-tappo-linux-<uid>.instance.lock`）。锁由内核在进程退出时释放，锁 fd 设为 `FD_CLOEXEC`，不会被 WebKit 子进程继承。拿不到锁时直接退出，避免直接运行二进制或绕过 `run.sh` 时出现双实例。退出时由统一生命周期清理并释放锁；重启则在启动替换进程前释放锁，避免新实例被实例锁挡掉，启动失败时重新获取锁并保留当前进程。
+1. `lib.rs::run` 先获取进程级实例锁：`XDG_RUNTIME_DIR/wuwa-tappo-linux.instance.lock`（无 `XDG_RUNTIME_DIR` 时回退到 `/tmp/wuwa-tappo-linux-<uid>.instance.lock`）。锁由内核在进程退出时释放，锁 fd 设为 `FD_CLOEXEC`，不会被 WebKit 子进程继承。拿不到锁时直接退出，避免直接运行二进制或绕过 `run.sh` 时出现双实例。退出时由统一生命周期清理并释放锁；重启时仅替换进程继承同一把 flock，校验文件身份后恢复 FD_CLOEXEC。父进程在创建失败时仍持锁。
 2. `lib.rs::run` 注册插件、`WindowState`、`InputMonitor`、`SocketState`，安装 IPC 处理器。
 3. `setup` 先初始化日志服务（解析一次日志目录并创建 0700 目录），再创建 `CounterStore`，初始化系统托盘/Dock 菜单。托盘不可用时菜单功能降级，关闭主窗口会直接退出。
 4. `windows::setup` 创建 `main` 窗口（900×650 初始尺寸），随后按当前显示器铺满，显示并默认开启鼠标穿透。
@@ -39,7 +39,7 @@ Wuwa Tappo Linux 由两半组成：**官方静态前端**和**重建的 Linux �
 
 `main` 之外的所有窗口都是按需创建、关闭时仅 `hide`，再次打开复用实例。主窗口关闭时，如果托盘创建成功则隐藏到托盘；托盘菜单的“退出”会走前端 `quitApp` 的保存计数/断开 Socket 流程。托盘不可用或创建失败时关闭主窗口直接退出，避免留下无法唤出的后台进程和单实例锁。`F9` 在窗口隐藏到托盘时也会恢复窗口。登录窗口通过 `login_window_ready` + `login-modal-open` 事件避免首帧竞态。
 
-退出与重启由原生层结束进程。前端 `quitApp` / `restartApp` 先发 `cat-persist-clicks-before-exit` 与 `cat-disconnect-socket-before-exit` 并等待对应的 `done` 事件；后端立即回 `cat-persist-clicks-done`（点击计数由前端在每次上报成功时写盘）并在 `cat-disconnect-socket-before-exit` 时关闭 Socket，再回 `cat-disconnect-socket-done`。随后 `exit_app` / `restart_app` 隐藏窗口，在独立线程中等待 100 ms 后按“关闭 Socket → 停止输入监听 → flush/drain 并停止日志服务 → 释放单实例锁”的顺序清理并调用 `std::process::exit(0)`；`RunEvent::Exit` 复用同一幂等清理。在 GTK 事件回调里同步走 Tauri 的优雅退出会在 WebKitGTK teardown 阶段卡死，关闭窗口路径也使用同一方式。所有终止入口由 `lifecycle` 模块统一协调，首个退出或重启请求生效，重复请求被忽略；重启只有在替换进程启动成功后才退出当前进程，启动失败会重新获取单实例锁、继续运行并向调用方返回错误。
+退出与重启由原生层结束进程。前端 `quitApp` / `restartApp` 先发 `cat-persist-clicks-before-exit` 与 `cat-disconnect-socket-before-exit` 并等待对应的 `done` 事件；后端立即回 `cat-persist-clicks-done`（点击计数由前端在每次上报成功时写盘）并在 `cat-disconnect-socket-before-exit` 时关闭 Socket，再回 `cat-disconnect-socket-done`。随后 `exit_app` / `restart_app` 隐藏窗口，在独立线程中等待 100 ms 后按“关闭 Socket → 停止输入监听 → flush/drain 并停止日志服务 → 释放单实例锁”的顺序清理并调用 `std::process::exit(0)`；`RunEvent::Exit` 复用同一幂等清理。在 GTK 事件回调里同步走 Tauri 的优雅退出会在 WebKitGTK teardown 阶段卡死，关闭窗口路径也使用同一方式。所有终止入口由 `lifecycle` 模块统一协调，首个退出或重启请求生效，重复请求被忽略；替换进程 exec 成功后安排旧进程退出，不等待 GTK 就绪；创建失败时原进程持锁继续运行并返回错误。
 
 ## 命令路由
 
@@ -121,9 +121,9 @@ Linux 上 GTK 可能通过 XSettings 应用 1.25/1.5 等分数缩放，而 Tauri
 - `storage.rs` 按 `environment` 和 `cuid` 分桶保存按键/点击计数；写入使用临时文件 + `fsync` + `rename`，目录 0700、文件 0600。
 - 点击计数的全局来源：Windows 原版由原生层发 `global-clap-mouse` 事件、或在 `mouse-button` payload 里带 `countedGlobally` 去重；移植版两条通道都没有，`mouse-button` 一律不带该字段，官方前端的 `e.payload.countedGlobally||（计数 + 宠物反应）` 回退分支负责计数。桌宠窗口外的点击照常经 evdev 上报并计数，也不会重复计数。
 - 计数上限为 JavaScript 安全整数 `2^53-1`，超出直接报错而不是静默截断。
-- `logging.rs` 负责日志落盘：单条在写入前对 URL 查询串、token、Cookie、Authorization、Bearer 等脱敏，转义换行与控制字符，并截断到 32K 字符；调用方只入有界队列，由单个后台线程按 FIFO 顺序写入，不在输入/窗口路径做文件 I/O。队列满时丢弃低优先级（trace/debug/info），warn/error 有预留容量并可淘汰最旧的等待中低优先级条目；全部槽位都是高优先级时新消息返回错误并计数，不静默丢失。日志目录 0700、文件 0600，单文件超过 2 MiB 滚动为 `app.log.1`。退出时先 flush 再 drain/停止后台线程。`system::write_message` 保留为兼容包装。
+- `logging.rs` 负责日志落盘：单条在写入前对 URL 查询串、token、Cookie、Authorization、Bearer 等脱敏，转义换行与控制字符，并截断到 32K 字符；调用方只入有界队列（1024 条，每条超过 128 KiB 时仅保留占位消息），由单个后台线程按 FIFO 顺序写入，不在输入/窗口路径做文件 I/O。队列满时丢弃低优先级（trace/debug/info），warn/error 有预留容量并可淘汰最旧的等待中低优先级条目；全部槽位都是高优先级时新消息返回错误并计数，不静默丢失。日志目录 0700、文件 0600，单文件超过 2 MiB 滚动为 `app.log.1`。退出时先 flush 再 drain/停止后台线程。`system::write_message` 保留为兼容包装。
 - 逐次鼠标坐标类 debug 日志默认在 release 构建禁用、debug 构建开启，可通过 `logging::debug_enabled` / `set_debug_enabled` 与 `debug_log!` 宏控制；宏在禁用时不格式化参数也不入队。info 日志同样可用 `info_enabled` / `set_info_enabled` 与 `info_log!` 控制；warn/error 始终放行。
-- `reset_local_data`（设置页“清除全部本地缓存”）按 `environment`/`cuid` 把重置前的总点击数写入 `reset_archive`，并在同一把锁、同一次原子写中清空该环境的全部计数；写入失败时磁盘上的计数与归档保持原样。随后重置快捷键配置、写入 `.reset-pending` 标记并重启；下次启动在创建 WebView 之前删除 WebKit 的缓存与 LocalStorage（保留计数与日志），再次登录时 `load_reset_click_archive` 返回存档值，前端据此恢复总点击数。
+- `reset_local_data`（设置页“清除全部本地缓存”）按 `environment`/`cuid` 把重置前的总点击数写入 `reset_archive`，并在同一把锁、同一次原子写中清空该环境的全部计数；写入失败时磁盘上的计数与归档保持原样。同一次写入还记录 `pending_reset`，在恢复完成前拒绝该环境的计数写入。随后重置快捷键并重启；启动时先恢复默认快捷键、删除 WebKit 缓存与 LocalStorage，再清除恢复记录，兼容旧 `.reset-pending` 标记。失败时停止启动，下次幂等重试，不再归档。再次登录时 `load_reset_click_archive` 返回存档值，前端据此恢复总点击数。
 - `run_network_diagnostics` 只接受官方 HTTPS 主机（API host 固定，资源 host 限定 `*.kurogames-global.com`），对 443 做带超时的连通性探测，返回 `status`（`complete`/`timeout`/`network_error`）与资源地址；只探测 TCP 443 可达性，不代表 TLS 握手或 HTTP 请求可用。同一 `runId` 的重复调用返回 `already_collected`，不会重复探测，且只有 `complete` 结果会被记忆，失败后的重试仍会重新探测。
 
 ## 前端补丁流水线

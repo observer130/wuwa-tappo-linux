@@ -76,17 +76,12 @@ fn abort_restart(phase: &mut Phase) {
 /// down the runtime; later requests are ignored until this process ends.
 pub struct Lifecycle {
     phase: Mutex<Phase>,
-    /// A restart releases the single-instance lock before spawning the
-    /// replacement process. If spawning fails, the original process retakes
-    /// the lock and keeps it here until the next terminal request.
-    fallback_lock: Mutex<Option<single_instance::InstanceLock>>,
 }
 
 impl Default for Lifecycle {
     fn default() -> Self {
         Self {
             phase: Mutex::new(Phase::Running),
-            fallback_lock: Mutex::new(None),
         }
     }
 }
@@ -94,12 +89,6 @@ impl Default for Lifecycle {
 impl Lifecycle {
     fn phase(&self) -> MutexGuard<'_, Phase> {
         self.phase
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    fn fallback_lock(&self) -> MutexGuard<'_, Option<single_instance::InstanceLock>> {
-        self.fallback_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -143,14 +132,14 @@ pub(crate) fn request_restart(app: &AppHandle) -> Result<(), String> {
             return Err(message);
         }
     };
-    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-
-    // The replacement process tries to acquire the lock immediately, so it
-    // must be released before spawning. Keep the terminal gate locked across
-    // the attempt: if spawning fails, reacquire the lock and restore Running
-    // before another exit request can observe a half-stopped process.
-    release_instance_lock(app);
-    match Command::new(&executable).args(&args).spawn() {
+    let mut command = Command::new(executable);
+    command.args(std::env::args_os().skip(1));
+    // The parent keeps its descriptor until normal shutdown. A failed exec
+    // therefore needs no lock rollback, even when another launcher races us.
+    match app
+        .state::<single_instance::SharedLock>()
+        .spawn_replacement(command)
+    {
         Ok(_child) => {
             finish_restart(&mut phase);
             drop(phase);
@@ -160,7 +149,6 @@ pub(crate) fn request_restart(app: &AppHandle) -> Result<(), String> {
         }
         Err(error) => {
             abort_restart(&mut phase);
-            reacquire_instance_lock(app);
             drop(phase);
             let message = format!("Could not restart Wuwa Tappo Linux: {error}");
             eprintln!("{message}");
@@ -207,25 +195,6 @@ pub(crate) fn shutdown(app: &AppHandle) {
 fn release_instance_lock(app: &AppHandle) {
     if let Some(lock) = app.try_state::<single_instance::SharedLock>() {
         lock.release();
-    }
-    if let Some(lifecycle) = app.try_state::<Lifecycle>() {
-        lifecycle.fallback_lock().take();
-    }
-}
-
-fn reacquire_instance_lock(app: &AppHandle) {
-    match single_instance::acquire() {
-        Ok(Some(lock)) => {
-            if let Some(lifecycle) = app.try_state::<Lifecycle>() {
-                *lifecycle.fallback_lock() = Some(lock);
-            }
-        }
-        Ok(None) => eprintln!(
-            "Could not re-acquire the single-instance lock after a failed restart: another instance is running"
-        ),
-        Err(error) => eprintln!(
-            "Could not re-acquire the single-instance lock after a failed restart: {error}"
-        ),
     }
 }
 

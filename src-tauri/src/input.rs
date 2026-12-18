@@ -297,7 +297,8 @@ impl InputMonitor {
         let worker_stop = stop.clone();
         let worker_exited = exited.clone();
         let start_stopped = stop.clone();
-        let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
+        // A rendezvous prevents a late worker entering the event loop after timeout.
+        let (ready_sender, ready_receiver) = mpsc::sync_channel(0);
         let handle = thread::Builder::new()
             .name("wuwatappo-input".into())
             .spawn(move || {
@@ -319,25 +320,36 @@ impl InputMonitor {
             join: handle,
         });
         drop(worker);
-        let ready = ready_receiver
-            .recv()
-            .map_err(|_| "input_worker_initialization_failed")?;
+        let ready = await_ready(ready_receiver, Duration::from_secs(3));
+        let mut worker = self
+            .worker
+            .lock()
+            .map_err(|_| "input_worker_lock_poisoned")?;
+        if !worker
+            .as_ref()
+            .is_some_and(|w| Arc::ptr_eq(&w.stop, &start_stopped))
+        {
+            return Ok(self.status());
+        }
         if let Err(error) = ready {
+            if let Some(failed) = worker.take() {
+                let exited = failed.stop_and_reap();
+                if let Ok(mut retiring) = self.retiring.lock() {
+                    *retiring = Some(exited);
+                }
+            }
             if error == "input_permission_required" {
                 self.state.granted.store(false, Ordering::Release);
             }
             self.state.error(error.clone());
             self.state.running.store(false, Ordering::Release);
+            drop(worker);
             let _ = self.emit_status(&app);
             return Err(error);
         }
-        if start_stopped.load(Ordering::Acquire) {
-            // stop() retired this worker while initialization was in flight;
-            // do not overwrite the stopped status with a running one.
-            return Ok(self.status());
-        }
         self.state.granted.store(true, Ordering::Release);
         self.state.running.store(true, Ordering::Release);
+        drop(worker);
         let status = self.emit_status(&app)?;
         Ok(status)
     }
@@ -350,13 +362,12 @@ impl InputMonitor {
     }
 
     pub fn stop(&self) -> Result<(), String> {
-        let worker = self
+        let mut slot = self
             .worker
             .lock()
-            .map_err(|_| "input_worker_lock_poisoned")?
-            .take();
+            .map_err(|_| "input_worker_lock_poisoned")?;
         self.state.running.store(false, Ordering::Release);
-        if let Some(worker) = worker {
+        if let Some(worker) = slot.take() {
             let exited = worker.stop_and_reap();
             if let Ok(mut retiring) = self.retiring.lock() {
                 *retiring = Some(exited);
@@ -906,6 +917,18 @@ fn emit_device_removal(context: &EventContext<'_>, removal: DeviceRemoval) {
     }
 }
 
+fn await_ready(
+    receiver: mpsc::Receiver<Result<(), String>>,
+    timeout: Duration,
+) -> Result<(), String> {
+    receiver
+        .recv_timeout(timeout)
+        .map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => "input_worker_initialization_timeout",
+            mpsc::RecvTimeoutError::Disconnected => "input_worker_initialization_failed",
+        })?
+}
+
 struct MonitorLaunch {
     app: AppHandle,
     state: Arc<MonitorState>,
@@ -949,11 +972,12 @@ fn run_monitor(launch: MonitorLaunch) {
     scan_and_add_devices(&mut devices, &mut known, &mut router);
     if devices.is_empty() {
         let error = "input_permission_required".to_owned();
-        state.error(error.clone());
         let _ = ready.send(Err(error));
         return;
     }
-    let _ = ready.send(Ok(()));
+    if ready.send(Ok(())).is_err() {
+        return;
+    }
     let context = EventContext {
         app: &app,
         interaction: &interaction,
@@ -1112,6 +1136,22 @@ fn run_monitor(launch: MonitorLaunch) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_timeout_rejects_late_workers_and_distinguishes_disconnect() {
+        let (tx, rx) = mpsc::sync_channel(0);
+        assert_eq!(
+            await_ready(rx, Duration::ZERO).unwrap_err(),
+            "input_worker_initialization_timeout"
+        );
+        assert!(tx.send(Ok(())).is_err());
+        let (tx, rx) = mpsc::sync_channel(0);
+        drop(tx);
+        assert_eq!(
+            await_ready(rx, Duration::from_secs(1)).unwrap_err(),
+            "input_worker_initialization_failed"
+        );
+    }
     use crate::input::devices::*;
     use crate::input::evdev::{
         ABS_X, ABS_Y, EV_REL, EV_SYN, REL_X, REL_Y, SYN_DROPPED, SYN_REPORT,

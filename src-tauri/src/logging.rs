@@ -45,6 +45,9 @@ use tauri::{AppHandle, Manager};
 
 const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_MESSAGE_CHARS: usize = 32 * 1024;
+// Admit every UTF-8 message that fits the character limit. With 1024 slots
+// the queue retains at most 128 MiB of message bytes, excluding metadata.
+const MAX_ENTRY_BYTES: usize = MAX_MESSAGE_CHARS * 4;
 /// Maximum number of entries waiting for the writer.
 const QUEUE_CAPACITY: usize = 1024;
 /// Slots that low-priority entries (`trace`/`debug`/`info`) may not occupy.
@@ -950,6 +953,13 @@ impl Logger {
             .duration_since(UNIX_EPOCH)
             .map_err(|error| error.to_string())?
             .as_millis();
+        // Never truncate raw credentials: a cut can remove the delimiter
+        // needed by the writer's redactor (e.g. the @ in URL userinfo).
+        let message = if message.len() > MAX_ENTRY_BYTES {
+            "[oversized log message omitted]"
+        } else {
+            message
+        };
         let entry = Entry {
             seq: 0,
             timestamp_ms,
@@ -1323,6 +1333,22 @@ mod tests {
             assert!(!message.is_empty());
         }
         assert!(lines[0].ends_with(" info hello\\nworld"));
+    }
+
+    #[test]
+    fn oversized_messages_keep_priority_but_never_log_a_raw_prefix() {
+        let temp = TempDir::new("oversized");
+        let logger = Logger::start(temp.log_dir(), LogPolicy::default_for_build(false)).unwrap();
+        let exact = "😀".repeat(MAX_MESSAGE_CHARS);
+        assert_eq!(exact.len(), MAX_ENTRY_BYTES);
+        logger.log(Level::Info, &exact).unwrap();
+        let oversized = format!("https://FAKE:{}@example.org", exact);
+        logger.log(Level::Error, &oversized).unwrap();
+        logger.flush().unwrap();
+        let text = fs::read_to_string(temp.log_dir().join(LOG_FILE_NAME)).unwrap();
+        assert!(text.contains(&exact));
+        assert!(text.ends_with(" error [oversized log message omitted]\n"));
+        assert!(!text.contains("FAKE"));
     }
 
     #[test]

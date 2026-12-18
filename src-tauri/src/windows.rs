@@ -1522,15 +1522,6 @@ fn reset_local_data(app: &AppHandle, args: &Value) -> Result<Value, String> {
     )?;
     crate::shortcuts::reset(app)?;
 
-    // WebKit's clear call is asynchronous and the WebView keeps running until
-    // the restart, so the next startup removes its data before opening a
-    // WebView. Keep going if the marker cannot be written.
-    if let Ok(directory) = app.path().app_data_dir() {
-        if let Err(error) = crate::storage::mark_reset_pending(&directory) {
-            eprintln!("Could not mark the pending local reset: {error}");
-        }
-    }
-
     let handle = app.clone();
     std::thread::spawn(move || {
         // Let the invoke resolver deliver its response before the webview is
