@@ -749,19 +749,7 @@ fn build_window(
                     if crate::menu::hide_main_to_tray(&app) {
                         return;
                     }
-                    // Tearing down WebKit synchronously from a GTK window
-                    // event deadlocks or aborts. Hide first, then terminate
-                    // from a separate thread after the event handler returns.
-                    // Tauri's graceful exit still runs GTK teardown in this
-                    // state, so use the process exit path that leaves no
-                    // lingering lock or webview child.
-                    if let Some(w) = app.get_webview_window("main") {
-                        let _ = w.hide();
-                    }
-                    std::thread::spawn(|| {
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                        std::process::exit(0);
-                    });
+                    crate::lifecycle::request_exit(&app);
                     return;
                 }
                 if let Ok(mut windows) = app.state::<WindowState>().auxiliary.write() {
@@ -1509,21 +1497,21 @@ pub fn dispatch(
                 number(args, "y")?,
             )
         }
-        "exit_app" => terminate_process(app),
+        "exit_app" => crate::lifecycle::request_exit(app),
         // The maintenance notice covers the whole app. Its exit button has no
         // in-app destination, so it closes the process like the original client.
-        "exit_maintenance_app" => terminate_process(app),
+        "exit_maintenance_app" => crate::lifecycle::request_exit(app),
         "reset_local_data" => return reset_local_data(app, args),
         // The patched relaunch() calls this instead of the process plugin,
         // whose main-thread restart tears down WebKitGTK before the next
         // process can start.
-        "restart_app" => restart_process(app),
+        "restart_app" => crate::lifecycle::request_restart(app)?,
         _ => return Err(format!("Unsupported native command {command} from {label}")),
     }
     Ok(Value::Null)
 }
 
-fn hide_windows(app: &AppHandle) {
+pub(crate) fn hide_windows(app: &AppHandle) {
     for label in [
         "main",
         "panel",
@@ -1537,43 +1525,6 @@ fn hide_windows(app: &AppHandle) {
             let _ = window.hide();
         }
     }
-}
-
-/// Terminate without Tauri's graceful teardown.
-///
-/// Destroying WebKitGTK webviews synchronously from the event loop can deadlock
-/// on this stack (the close path hits the same problem), so hide the UI and let
-/// a separate thread end the process after the current event handler returns.
-fn terminate_process(app: &AppHandle) {
-    hide_windows(app);
-    std::thread::spawn(|| {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        std::process::exit(0);
-    });
-}
-
-fn restart_process(app: &AppHandle) {
-    // Release the single-instance lock first: the replacement process starts
-    // right away and would otherwise exit because the old process still owns
-    // the lock.
-    if let Some(lock) = app.try_state::<crate::single_instance::SharedLock>() {
-        lock.release();
-    }
-    let executable = std::env::current_exe();
-    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    hide_windows(app);
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        match executable {
-            Ok(executable) => {
-                if let Err(error) = std::process::Command::new(executable).args(args).spawn() {
-                    eprintln!("Could not restart Wuwa Tappo Linux: {error}");
-                }
-            }
-            Err(error) => eprintln!("Could not resolve the application path: {error}"),
-        }
-        std::process::exit(0);
-    });
 }
 
 /// Clear the local counters, shortcuts and WebView storage, then restart.
@@ -1634,7 +1585,8 @@ fn reset_local_data(app: &AppHandle, args: &Value) -> Result<Value, String> {
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(800));
-        restart_process(&handle);
+        // request_restart logs a spawn failure and leaves this process running.
+        let _ = crate::lifecycle::request_restart(&handle);
     });
     Ok(Value::Null)
 }
