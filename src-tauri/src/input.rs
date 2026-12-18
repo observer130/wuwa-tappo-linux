@@ -68,7 +68,6 @@ type AuxiliaryHitTest = Arc<dyn Fn(f64, f64) -> bool + Send + Sync>;
 struct MonitorState {
     running: AtomicBool,
     granted: AtomicBool,
-    stop: AtomicBool,
     pointer_resync: AtomicBool,
     pointer_inside: AtomicBool,
     /// Bumped for every evdev pointer motion (relative or absolute).
@@ -137,9 +136,51 @@ impl MonitorState {
     }
 }
 
+struct WorkerHandle {
+    stop: Arc<AtomicBool>,
+    exited: Arc<AtomicBool>,
+    join: JoinHandle<()>,
+}
+
+impl WorkerHandle {
+    /// Signal the worker and reap it on a detached thread. `stop` can run on
+    /// the GTK main thread, which must never block waiting for the input
+    /// worker: an event dispatch may itself still need the main loop.
+    fn stop_and_reap(self) -> Arc<AtomicBool> {
+        self.stop.store(true, Ordering::Release);
+        let exited = self.exited.clone();
+        let join = self.join;
+        if let Err(error) = thread::Builder::new()
+            .name("wuwatappo-input-reap".into())
+            .spawn(move || {
+                let _ = join.join();
+            })
+        {
+            // A failed spawn drops the closure together with the join handle,
+            // detaching the worker instead of waiting on the caller.
+            eprintln!("[input] worker reaper spawn failed: {error}");
+        }
+        exited
+    }
+}
+
+/// Marks a worker as exited when `run_monitor` returns, including its early
+/// permission-failure path.
+struct WorkerExit(Arc<AtomicBool>);
+
+impl Drop for WorkerExit {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 pub struct InputMonitor {
     state: Arc<MonitorState>,
-    worker: Mutex<Option<JoinHandle<()>>>,
+    worker: Mutex<Option<WorkerHandle>>,
+    /// Exit token of the most recently stopped worker. The next worker waits
+    /// for it (bounded) before scanning so a quick stop/start cycle cannot
+    /// process the same evdev event twice.
+    retiring: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 impl Default for InputMonitor {
@@ -154,7 +195,6 @@ impl InputMonitor {
             state: Arc::new(MonitorState {
                 running: AtomicBool::new(false),
                 granted: AtomicBool::new(false),
-                stop: AtomicBool::new(false),
                 pointer_resync: AtomicBool::new(false),
                 pointer_inside: AtomicBool::new(false),
                 pointer_motion_epoch: AtomicU64::new(0),
@@ -167,6 +207,7 @@ impl InputMonitor {
                 auxiliary_hit_test: Mutex::new(None),
             }),
             worker: Mutex::new(None),
+            retiring: Mutex::new(None),
         }
     }
 
@@ -283,11 +324,17 @@ impl InputMonitor {
         if self.state.running.load(Ordering::Acquire) {
             return Ok(self.status());
         }
+        // The previous worker is joined by the new worker thread, never by
+        // this caller: a stopped worker may still be finishing its last
+        // dispatch, and this caller is usually the GTK main thread.
+        let mut previous_exited = self
+            .retiring
+            .lock()
+            .ok()
+            .and_then(|mut exited| exited.take());
         if let Some(previous) = worker.take() {
-            self.state.stop.store(true, Ordering::Release);
-            let _ = previous.join();
+            previous_exited = Some(previous.stop_and_reap());
         }
-        self.state.stop.store(false, Ordering::Release);
         *self
             .state
             .error
@@ -296,12 +343,31 @@ impl InputMonitor {
         let state = self.state.clone();
         let worker_app = app.clone();
         let shortcuts = crate::shortcuts::shared(&app);
+        let stop = Arc::new(AtomicBool::new(false));
+        let exited = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let worker_exited = exited.clone();
+        let start_stopped = stop.clone();
         let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
         let handle = thread::Builder::new()
             .name("wuwatappo-input".into())
-            .spawn(move || run_monitor(worker_app, state, shortcuts, ready_sender))
+            .spawn(move || {
+                run_monitor(
+                    worker_app,
+                    state,
+                    worker_stop,
+                    worker_exited,
+                    previous_exited,
+                    shortcuts,
+                    ready_sender,
+                )
+            })
             .map_err(|error| format!("input_worker_spawn_failed: {error}"))?;
-        *worker = Some(handle);
+        *worker = Some(WorkerHandle {
+            stop,
+            exited,
+            join: handle,
+        });
         drop(worker);
         let ready = ready_receiver
             .recv()
@@ -314,6 +380,11 @@ impl InputMonitor {
             self.state.running.store(false, Ordering::Release);
             let _ = self.emit_status(&app);
             return Err(error);
+        }
+        if start_stopped.load(Ordering::Acquire) {
+            // stop() retired this worker while initialization was in flight;
+            // do not overwrite the stopped status with a running one.
+            return Ok(self.status());
         }
         self.state.granted.store(true, Ordering::Release);
         self.state.running.store(true, Ordering::Release);
@@ -329,16 +400,18 @@ impl InputMonitor {
     }
 
     pub fn stop(&self) -> Result<(), String> {
-        self.state.stop.store(true, Ordering::Release);
-        if let Some(worker) = self
+        let worker = self
             .worker
             .lock()
             .map_err(|_| "input_worker_lock_poisoned")?
-            .take()
-        {
-            worker.join().map_err(|_| "input_worker_panicked")?;
-        }
+            .take();
         self.state.running.store(false, Ordering::Release);
+        if let Some(worker) = worker {
+            let exited = worker.stop_and_reap();
+            if let Ok(mut retiring) = self.retiring.lock() {
+                *retiring = Some(exited);
+            }
+        }
         Ok(())
     }
 }
@@ -647,54 +720,81 @@ fn key_label(code: u16) -> String {
     label.to_owned()
 }
 
+/// Pointer sample expressed in the payload, CSS and global CSS coordinate
+/// spaces derived from a published window-geometry snapshot.
+struct PointerSample {
+    position: MousePosition,
+    css_x: f64,
+    css_y: f64,
+    global_css_x: f64,
+    global_css_y: f64,
+}
+
+fn sample_from_snapshot(
+    geometry: crate::windows::MainGeometry,
+    cursor_x: f64,
+    cursor_y: f64,
+) -> PointerSample {
+    // The official frontend converts the payload with Tauri's scale factor and
+    // inner position. Convert physical -> CSS with WebKit's real DPR, then back
+    // to the payload coordinate space the frontend expects.
+    let (css_x, css_y) = crate::geometry::physical_to_css(
+        cursor_x,
+        cursor_y,
+        geometry.origin_x,
+        geometry.origin_y,
+        geometry.dpr,
+    );
+    let (x, y) = crate::geometry::css_to_payload(
+        css_x,
+        css_y,
+        geometry.origin_x,
+        geometry.origin_y,
+        geometry.tauri_scale.max(f64::EPSILON),
+    );
+    PointerSample {
+        position: MousePosition {
+            x,
+            y,
+            member_id: None,
+        },
+        css_x,
+        css_y,
+        // Auxiliary windows store their regions in global CSS coordinates.
+        global_css_x: geometry.origin_x / geometry.dpr + css_x,
+        global_css_y: geometry.origin_y / geometry.dpr + css_y,
+    }
+}
+
+/// Sample the pointer without touching a Tauri window getter: the input
+/// worker thread must never dispatch work that the GTK main thread has to
+/// answer. Geometry, scale and the cursor fallback come from snapshots the
+/// main thread publishes.
 fn mouse_sample(
     app: &AppHandle,
     pointer: Option<&crate::pointer::PointerReader>,
 ) -> Option<(MousePosition, f64, f64)> {
-    let window = app.get_webview_window("main")?;
-    let tauri_scale = window.scale_factor().ok()?.max(f64::EPSILON);
-    let dpr = crate::windows::webview_scale(app);
+    let window_state = app.try_state::<crate::windows::WindowState>()?;
+    let geometry = window_state.main_geometry()?;
     let (cursor_x, cursor_y) = pointer
         .and_then(crate::pointer::PointerReader::position)
-        .or_else(|| {
-            window
-                .cursor_position()
-                .ok()
-                .map(|position| (position.x, position.y))
-        })?;
-    let origin = window.inner_position().ok()?;
-    // The official frontend converts the payload with Tauri's scale factor and
-    // inner position. Convert physical -> CSS with WebKit's real DPR, then back
-    // to the payload coordinate space the frontend expects.
-    let (css_x, css_y) =
-        crate::geometry::physical_to_css(cursor_x, cursor_y, origin.x as f64, origin.y as f64, dpr);
-    let (x, y) = crate::geometry::css_to_payload(
-        css_x,
-        css_y,
-        origin.x as f64,
-        origin.y as f64,
-        tauri_scale,
-    );
+        .or_else(|| window_state.main_cursor_position())?;
+    let mut sample = sample_from_snapshot(geometry, cursor_x, cursor_y);
     let state = app.state::<InputMonitor>();
     // Share the CSS sample with the GTK thread: `apply_main_input_shape`
     // witnesses fast region transitions against it.
-    if let Ok(mut sample) = state.state.pointer_css_sample.lock() {
-        *sample = Some((css_x, css_y));
+    if let Ok(mut slot) = state.state.pointer_css_sample.lock() {
+        *slot = Some((sample.css_x, sample.css_y));
     }
+    let (x, y) = (sample.position.x, sample.position.y);
     let member_id = state
         .state
         .member_resolver
         .lock()
         .ok()
         .and_then(|resolver| resolver.as_ref().and_then(|resolve| resolve(x, y)));
-    // Auxiliary windows store their regions in global CSS coordinates.
-    let global_css_x = origin.x as f64 / dpr + css_x;
-    let global_css_y = origin.y as f64 / dpr + css_y;
-    Some((
-        MousePosition { x, y, member_id },
-        global_css_x,
-        global_css_y,
-    ))
+    sample.position.member_id = member_id;
+    Some((sample.position, sample.global_css_x, sample.global_css_y))
 }
 
 fn over_auxiliary(app: &AppHandle, css_x: f64, css_y: f64) -> bool {
@@ -722,18 +822,9 @@ fn pointer_swallow_active(app: &AppHandle) -> bool {
 /// outside every hit region even on monitors with negative coordinates.
 pub(crate) fn pointer_leave_payload(app: &AppHandle) -> MousePosition {
     let (origin_x, origin_y, scale) = app
-        .get_webview_window("main")
-        .map(|window| {
-            let scale = window
-                .scale_factor()
-                .ok()
-                .filter(|scale| scale.is_finite() && *scale > 0.0)
-                .unwrap_or(1.0);
-            match window.inner_position().ok() {
-                Some(position) => (position.x as f64, position.y as f64, scale),
-                None => (0.0, 0.0, scale),
-            }
-        })
+        .try_state::<crate::windows::WindowState>()
+        .and_then(|state| state.main_geometry())
+        .map(|geometry| (geometry.origin_x, geometry.origin_y, geometry.tauri_scale))
         .unwrap_or((0.0, 0.0, 1.0));
     pointer_leave_position(origin_x, origin_y, scale)
 }
@@ -827,9 +918,22 @@ fn dispatch_shortcut(
 fn run_monitor(
     app: AppHandle,
     state: Arc<MonitorState>,
+    stop: Arc<AtomicBool>,
+    exited: Arc<AtomicBool>,
+    previous_exited: Option<Arc<AtomicBool>>,
     shortcuts: crate::shortcuts::Shortcuts,
     ready: mpsc::SyncSender<Result<(), String>>,
 ) {
+    let _exit = WorkerExit(exited);
+    if let Some(previous) = previous_exited {
+        // Let a retiring worker drain its last event batch before this one
+        // starts scanning. The wait is bounded and runs here, never on the
+        // main thread.
+        let deadline = Instant::now() + Duration::from_millis(250);
+        while !previous.load(Ordering::Acquire) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
     let mut devices = Vec::new();
     let mut known = BTreeSet::new();
     let pointer = crate::pointer::PointerReader::new();
@@ -857,7 +961,7 @@ fn run_monitor(
     let mut last_move_emit = Instant::now() - Duration::from_millis(100);
     let mut buffer = [0u8; size_of::<InputEvent>() * 64];
 
-    while !state.stop.load(Ordering::Acquire) {
+    while !stop.load(Ordering::Acquire) {
         if last_scan.elapsed() > Duration::from_secs(2) {
             scan_devices(&mut devices, &mut known);
             last_scan = Instant::now();
@@ -1345,7 +1449,6 @@ mod tests {
         let state = MonitorState {
             running: AtomicBool::new(false),
             granted: AtomicBool::new(true),
-            stop: AtomicBool::new(false),
             pointer_resync: AtomicBool::new(false),
             pointer_inside: AtomicBool::new(false),
             pointer_motion_epoch: AtomicU64::new(0),
@@ -1366,5 +1469,81 @@ mod tests {
         let status = state.status();
         assert!(!status.granted);
         assert!(!status.running);
+    }
+
+    #[test]
+    fn pointer_sample_maps_fractional_scale_and_negative_origin() {
+        let geometry = crate::windows::MainGeometry {
+            origin_x: -3840.0,
+            origin_y: 75.0,
+            tauri_scale: 1.0,
+            dpr: 1.5,
+            available: true,
+        };
+        let sample = sample_from_snapshot(geometry, -3540.0, 375.0);
+        assert!((sample.css_x - 200.0).abs() < 1e-9);
+        assert!((sample.css_y - 200.0).abs() < 1e-9);
+        assert!((sample.position.x - (-3640.0)).abs() < 1e-9);
+        assert!((sample.position.y - 275.0).abs() < 1e-9);
+        assert!((sample.global_css_x - (-3840.0 / 1.5 + 200.0)).abs() < 1e-9);
+        assert!((sample.global_css_y - (75.0 / 1.5 + 200.0)).abs() < 1e-9);
+
+        // A Tauri scale different from WebKit's DPR only affects the payload
+        // conversion, never the CSS hit-test position.
+        let geometry = crate::windows::MainGeometry {
+            origin_x: 200.0,
+            origin_y: 100.0,
+            tauri_scale: 2.0,
+            dpr: 1.5,
+            available: true,
+        };
+        let sample = sample_from_snapshot(geometry, 500.0, 400.0);
+        assert!((sample.css_x - 200.0).abs() < 1e-9);
+        assert!((sample.css_y - 200.0).abs() < 1e-9);
+        assert!((sample.position.x - 600.0).abs() < 1e-9);
+        assert!((sample.position.y - 500.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn stopping_the_worker_does_not_join_on_the_caller_thread() {
+        let monitor = Arc::new(InputMonitor::new());
+        let stop = Arc::new(AtomicBool::new(false));
+        let exited = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let worker_exited = exited.clone();
+        let worker_release = release.clone();
+        let join = thread::spawn(move || {
+            let _exit = WorkerExit(worker_exited);
+            while !worker_stop.load(Ordering::Acquire) || !worker_release.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        *monitor.worker.lock().unwrap() = Some(WorkerHandle {
+            stop,
+            exited: exited.clone(),
+            join,
+        });
+        let (done_sender, done_receiver) = mpsc::channel();
+        let stopper = monitor.clone();
+        let start = Instant::now();
+        let stopper_thread = thread::spawn(move || {
+            let _ = done_sender.send(stopper.stop());
+        });
+        let result = done_receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("stop must not wait for the worker's exit");
+        assert!(result.is_ok());
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(!exited.load(Ordering::Acquire));
+        assert!(monitor.worker.lock().unwrap().is_none());
+        assert!(monitor.retiring.lock().unwrap().is_some());
+        release.store(true, Ordering::Release);
+        stopper_thread.join().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !exited.load(Ordering::Acquire) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(exited.load(Ordering::Acquire));
     }
 }
