@@ -12,16 +12,24 @@ ARCH="$(uname -m)"
 NAME="wuwa-tappo-linux-${VERSION}-${ARCH}"
 OUT="$DIR/dist/$NAME"
 
-BIN="$DIR/bin/wuwatappo-linux"
-if [[ ! -f "$BIN" ]]; then
-  BIN="$DIR/src-tauri/target/release/wuwatappo-linux"
-fi
+# The only trusted release artifact is the fresh Cargo release build. Never read
+# bin/wuwatappo-linux: that path is a historical/install staging copy and may
+# contain a binary from an older release.
+BIN="$DIR/src-tauri/target/release/wuwatappo-linux"
 if [[ ! -x "$BIN" ]]; then
-  echo "没有可打包的 release 二进制。请先运行 'cargo build --release --manifest-path src-tauri/Cargo.toml'。" >&2
+  echo "没有可打包的 release 二进制：$BIN 不存在或不可执行。请先运行 'cargo build --release --locked --manifest-path src-tauri/Cargo.toml'。" >&2
+  if [[ -e "$DIR/bin/wuwatappo-linux" ]]; then
+    echo "拒绝回退到历史副本 bin/wuwatappo-linux；它不会被当作本次 release 构建产物。" >&2
+  fi
   exit 1
 fi
-ENTRY="$(grep -o 'assets/index-[^"]*\.js' "$DIR/build/frontend/index.html" | head -1 || true)"
-if [[ -z "$ENTRY" || ! -f "$DIR/build/frontend/$ENTRY" ]]; then
+
+INDEX="$DIR/build/frontend/index.html"
+ENTRY=""
+if [[ -f "$INDEX" ]]; then
+  ENTRY="$(grep -o 'assets/index-[^"]*\.js' "$INDEX" | head -1 || true)"
+fi
+if [[ -z "$ENTRY" || ! -s "$DIR/build/frontend/$ENTRY" ]]; then
   echo "官方前端尚未准备。请先运行 'npm run prepare:frontend'，否则打出的包只有占位页面。" >&2
   exit 1
 fi
