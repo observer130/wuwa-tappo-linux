@@ -10,6 +10,14 @@ tail -n 200 ~/.local/share/dev.w33d.wuwatappo.cn.linux/logs/app.log
 
 日志由后台线程通过有界队列写入，突发大量消息时低优先级（trace/debug/info）条目可能被丢弃，warn/error 有独立预留并有丢弃计数；正常退出会 flush/drain 队列，进程被强制终止时队列末尾可能来不及落盘。
 
+单条日志超过 128 KiB 时只记录 `[oversized log message omitted]`，不会保留可能含敏感信息的原文片段。
+
+## 重置或启动中断
+
+清除缓存后若未能自动重启，请退出并重新启动。恢复完成前，该环境暂停保存计数。若终端提示 `Could not recover local data`，请检查应用数据目录的权限、剩余空间和计数文件是否完整。修复后重新启动，程序会再次尝试恢复；不要直接删除计数文件，其中包含重置前的归档。
+
+若出现 `input_worker_initialization_timeout`，说明输入监听未在 3 秒内就绪。请检查 X11 会话和输入设备是否响应，再重新开启监听。该错误不代表缺少 input 组权限。
+
 ## 主窗口空白或完全透明
 
 请优先通过 `run.sh` 启动。它会设置：

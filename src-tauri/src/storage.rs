@@ -36,6 +36,8 @@ struct CounterData {
     /// by environment and then by account cuid.
     #[serde(default)]
     reset_archive: BTreeMap<String, BTreeMap<String, u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_reset: Option<String>,
 }
 
 impl Default for CounterData {
@@ -44,6 +46,7 @@ impl Default for CounterData {
             version: 1,
             environments: BTreeMap::new(),
             reset_archive: BTreeMap::new(),
+            pending_reset: None,
         }
     }
 }
@@ -88,6 +91,7 @@ impl CounterStore {
             .lock()
             .map_err(|_| "counter_store_lock_poisoned")?;
         let mut data = self.read()?;
+        reject_pending_save(&data, environment)?;
         data.environments
             .entry(environment.to_owned())
             .or_default()
@@ -128,6 +132,7 @@ impl CounterStore {
             .lock()
             .map_err(|_| "counter_store_lock_poisoned")?;
         let mut data = self.read()?;
+        reject_pending_save(&data, environment)?;
         let entry = data.environments.entry(environment.to_owned()).or_default();
         entry.cumulative.insert(cuid.to_owned(), count);
         entry.active_cuid = Some(cuid.to_owned());
@@ -173,6 +178,16 @@ impl CounterStore {
             .lock()
             .map_err(|_| "counter_store_lock_poisoned")?;
         let mut data = self.read()?;
+        if let Some(pending) = &data.pending_reset {
+            return if pending == environment {
+                Ok(())
+            } else {
+                Err("reset_pending".into())
+            };
+        }
+        // Commit the recovery intent in the same rename as the first destructive
+        // change. No crash can leave cleared counters without a recovery record.
+        data.pending_reset = Some(environment.to_owned());
         if !cuid.trim().is_empty() {
             data.reset_archive
                 .entry(environment.to_owned())
@@ -181,6 +196,29 @@ impl CounterStore {
         }
         data.environments.remove(environment);
         self.write(&data)
+    }
+
+    // Called before the first WebView. Both effects are idempotent; if either
+    // fails (or the final write fails), replay without touching the archive.
+    pub fn recover_reset(
+        &self,
+        directory: &Path,
+        reset_shortcuts: impl FnOnce() -> Result<(), String>,
+    ) -> Result<bool, String> {
+        let _transaction = self
+            .transaction
+            .lock()
+            .map_err(|_| "counter_store_lock_poisoned")?;
+        let mut data = self.read()?;
+        if data.pending_reset.is_none() {
+            return complete_pending_reset(directory).map_err(|e| e.to_string());
+        }
+        reset_shortcuts()?;
+        clear_webkit_data(directory).map_err(|e| e.to_string())?;
+        complete_pending_reset(directory).map_err(|e| e.to_string())?;
+        data.pending_reset = None;
+        self.write(&data)?;
+        Ok(true)
     }
 
     fn read(&self) -> Result<CounterData, String> {
@@ -292,6 +330,13 @@ impl CounterStore {
     }
 }
 
+fn reject_pending_save(data: &CounterData, environment: &str) -> Result<(), String> {
+    if data.pending_reset.as_deref() == Some(environment) {
+        return Err("reset_pending".into());
+    }
+    Ok(())
+}
+
 fn validate_environment(environment: &str) -> Result<(), String> {
     if environment.trim().is_empty() {
         Err("counter_environment_required".into())
@@ -351,7 +396,8 @@ const WEBKIT_DATA_ENTRIES: &[&str] = &[
     "storage",
 ];
 
-pub(crate) fn mark_reset_pending(directory: &Path) -> io::Result<()> {
+#[cfg(test)]
+fn mark_reset_pending(directory: &Path) -> io::Result<()> {
     create_private_directory(directory)?;
     let path = directory.join(PENDING_RESET_MARKER);
     let mut options = OpenOptions::new();
@@ -376,6 +422,12 @@ pub(crate) fn complete_pending_reset(directory: &Path) -> io::Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     }
+    clear_webkit_data(directory)?;
+    fs::remove_file(&marker)?;
+    Ok(true)
+}
+
+fn clear_webkit_data(directory: &Path) -> io::Result<()> {
     for name in WEBKIT_DATA_ENTRIES {
         let path = directory.join(name);
         match fs::symlink_metadata(&path) {
@@ -385,8 +437,7 @@ pub(crate) fn complete_pending_reset(directory: &Path) -> io::Result<bool> {
             Err(error) => return Err(error),
         }
     }
-    fs::remove_file(&marker)?;
-    Ok(true)
+    Ok(())
 }
 
 #[tauri::command]
@@ -759,6 +810,7 @@ mod tests {
         assert_eq!(data.reset_archive["cn-cn-prod"].len(), 1);
 
         // An environment that never had an archive must not gain an empty one.
+        store.recover_reset(&directory.0, || Ok(())).unwrap();
         store.save_key_press("cn-prod", 5).unwrap();
         store.archive_and_reset("cn-prod", "", 900).unwrap();
         assert_eq!(store.load_key_press("cn-prod").unwrap(), 0);
@@ -834,6 +886,29 @@ mod tests {
             store.load_reset_archive("cn-cn-prod", "account-a").unwrap(),
             1300
         );
+    }
+
+    #[test]
+    fn reset_replays_after_shortcut_and_final_commit_failures_without_rearchiving() {
+        let directory = TestDirectory::new();
+        let store = directory.store();
+        store.archive_and_reset("cn", "a", 123).unwrap();
+        assert!(store.save_key_press("cn", 9).is_err());
+        assert!(store.save_cumulative("cn", "a", 9).is_err());
+        assert!(store
+            .recover_reset(&directory.0, || Err("shortcut failure".into()))
+            .is_err());
+        let reopened = directory.store();
+        reopened.archive_and_reset("cn", "a", 0).unwrap();
+        fs::create_dir(directory.0.join("localstorage")).unwrap();
+        reopened.fail_next_write();
+        assert!(reopened.recover_reset(&directory.0, || Ok(())).is_err());
+        assert!(!directory.0.join("localstorage").exists());
+        let reopened = directory.store();
+        assert!(reopened.recover_reset(&directory.0, || Ok(())).unwrap());
+        assert!(!reopened.recover_reset(&directory.0, || panic!()).unwrap());
+        assert_eq!(reopened.load_reset_archive("cn", "a").unwrap(), 123);
+        reopened.save_key_press("cn", 1).unwrap();
     }
 
     #[test]

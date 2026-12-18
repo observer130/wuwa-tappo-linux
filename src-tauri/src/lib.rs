@@ -139,7 +139,9 @@ pub fn run() {
             // is asynchronous and the WebView can write caches until the restart.
             // Finish the reset here, before any WebView exists, so a slow disk
             // cannot leave login state or click cache behind.
-            match storage::complete_pending_reset(&data_dir) {
+            shortcuts::setup(&handle)?;
+            let counters = storage::CounterStore::new(data_dir.join("counters.json"));
+            match counters.recover_reset(&data_dir, || shortcuts::reset(&handle)) {
                 Ok(true) => {
                     let _ = system::write_message(
                         &handle,
@@ -148,11 +150,10 @@ pub fn run() {
                     );
                 }
                 Ok(false) => {}
-                Err(error) => eprintln!("Could not finish a pending local reset: {error}"),
+                Err(error) => return Err(format!("Could not recover local data: {error}").into()),
             }
-            app.manage(storage::CounterStore::new(data_dir.join("counters.json")));
+            app.manage(counters);
             menu::setup(&handle)?;
-            shortcuts::setup(&handle)?;
             windows::setup(&handle)?;
             // The official frontend asks the host to flush click counts and to
             // close its socket before quitting, then waits for the matching
