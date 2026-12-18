@@ -26,13 +26,15 @@ enum RequestResult {
 enum ShutdownStep {
     Socket,
     Input,
+    Logging,
     InstanceLock,
 }
 
 /// Native services must stop in this order before the process ends.
-const SHUTDOWN_ORDER: [ShutdownStep; 3] = [
+const SHUTDOWN_ORDER: [ShutdownStep; 4] = [
     ShutdownStep::Socket,
     ShutdownStep::Input,
+    ShutdownStep::Logging,
     ShutdownStep::InstanceLock,
 ];
 
@@ -191,6 +193,12 @@ pub(crate) fn shutdown(app: &AppHandle) {
                     }
                 }
             }
+            ShutdownStep::Logging => {
+                if let Err(error) = crate::logging::flush() {
+                    eprintln!("Log flush failed: {error}");
+                }
+                crate::logging::shutdown();
+            }
             ShutdownStep::InstanceLock => release_instance_lock(app),
         }
     }
@@ -226,12 +234,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cleanup_order_stops_socket_then_input_then_releases_lock() {
+    fn cleanup_order_stops_socket_and_input_then_flushes_logs_then_releases_lock() {
         assert_eq!(
             SHUTDOWN_ORDER,
             [
                 ShutdownStep::Socket,
                 ShutdownStep::Input,
+                ShutdownStep::Logging,
                 ShutdownStep::InstanceLock,
             ]
         );
