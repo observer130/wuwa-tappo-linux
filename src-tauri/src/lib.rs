@@ -3,6 +3,7 @@ mod input;
 mod interaction;
 mod layout;
 mod lifecycle;
+mod logging;
 mod menu;
 mod pointer;
 mod shape;
@@ -121,6 +122,12 @@ pub fn run() {
         .invoke_handler(handle)
         .setup(|app| {
             let handle = app.handle().clone();
+            // Start the bounded background log writer before the first
+            // startup diagnostic or reset message so nothing is lost to an
+            // uninitialized log directory.
+            if let Err(error) = logging::init(&handle) {
+                eprintln!("Could not initialize logging: {error}");
+            }
             let data_dir = app.path().app_data_dir()?;
             // The login token lives in WebKit's localstorage beneath this
             // directory. Tighten it before WebKit or the counters create files,
@@ -177,6 +184,7 @@ pub fn run() {
     app.run(move |app, event| {
         if let tauri::RunEvent::Exit = event {
             lifecycle::shutdown(app);
+            logging::shutdown();
         }
     });
 }
