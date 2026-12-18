@@ -51,6 +51,10 @@ impl Default for CounterData {
 pub struct CounterStore {
     path: PathBuf,
     transaction: Mutex<()>,
+    /// Test-only failure injection so a failed persist can be exercised even
+    /// when the tests run as root, where a read-only directory would not fail.
+    #[cfg(test)]
+    fail_next_persist: std::sync::atomic::AtomicBool,
 }
 
 impl CounterStore {
@@ -58,6 +62,8 @@ impl CounterStore {
         Self {
             path,
             transaction: Mutex::new(()),
+            #[cfg(test)]
+            fail_next_persist: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -145,10 +151,16 @@ impl CounterStore {
             .unwrap_or(0))
     }
 
-    /// Record the cumulative total before a reset. An empty cuid (the user is
-    /// logged out) is skipped: there is no account the total can be restored
-    /// to after the reset.
-    pub fn save_reset_archive(
+    /// Archive the cumulative total before a local reset and clear every
+    /// counter of `environment` in one transaction: one lock, one read, one
+    /// validation pass and one atomic file replacement. Either the archive is
+    /// updated and the environment counters are cleared, or the on-disk store
+    /// is left exactly as it was.
+    ///
+    /// An empty `cuid` (the user is logged out) does not create an archive
+    /// entry (there is no account the total can be restored to after the
+    /// reset), but the environment counters are still cleared.
+    pub fn archive_and_reset(
         &self,
         environment: &str,
         cuid: &str,
@@ -156,29 +168,17 @@ impl CounterStore {
     ) -> Result<(), String> {
         validate_environment(environment)?;
         validate_count(count)?;
-        if cuid.trim().is_empty() {
-            return Ok(());
+        let _transaction = self
+            .transaction
+            .lock()
+            .map_err(|_| "counter_store_lock_poisoned")?;
+        let mut data = self.read()?;
+        if !cuid.trim().is_empty() {
+            data.reset_archive
+                .entry(environment.to_owned())
+                .or_default()
+                .insert(cuid.to_owned(), count);
         }
-        let _transaction = self
-            .transaction
-            .lock()
-            .map_err(|_| "counter_store_lock_poisoned")?;
-        let mut data = self.read()?;
-        data.reset_archive
-            .entry(environment.to_owned())
-            .or_default()
-            .insert(cuid.to_owned(), count);
-        self.write(&data)
-    }
-
-    /// Drop all counters of one environment while keeping the reset archive.
-    pub fn reset_environment(&self, environment: &str) -> Result<(), String> {
-        validate_environment(environment)?;
-        let _transaction = self
-            .transaction
-            .lock()
-            .map_err(|_| "counter_store_lock_poisoned")?;
-        let mut data = self.read()?;
         data.environments.remove(environment);
         self.write(&data)
     }
@@ -251,6 +251,10 @@ impl CounterStore {
             file.write_all(b"\n")
                 .and_then(|_| file.sync_all())
                 .map_err(|error| format!("counter_store_sync_failed: {error}"))?;
+            #[cfg(test)]
+            if self.fail_next_persist.swap(false, Ordering::Relaxed) {
+                return Err("counter_store_write_failed: injected test failure".into());
+            }
             fs::rename(&temporary, &self.path)
                 .map_err(|error| format!("counter_store_replace_failed: {error}"))?;
             // The rename must survive power loss as well, or a reader (or the
@@ -270,6 +274,21 @@ impl CounterStore {
                 Err(original)
             }
         }
+    }
+
+    #[cfg(test)]
+    fn fail_next_write(&self) {
+        self.fail_next_persist.store(true, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    fn seed_reset_archive(&self, environment: &str, cuid: &str, count: u64) {
+        let mut data = self.read().unwrap();
+        data.reset_archive
+            .entry(environment.to_owned())
+            .or_default()
+            .insert(cuid.to_owned(), count);
+        self.write(&data).unwrap();
     }
 }
 
@@ -601,9 +620,8 @@ mod tests {
             .save_cumulative("cn-cn-prod", "account-a", 1200)
             .unwrap();
         store
-            .save_reset_archive("cn-cn-prod", "account-a", 1300)
+            .archive_and_reset("cn-cn-prod", "account-a", 1300)
             .unwrap();
-        store.reset_environment("cn-cn-prod").unwrap();
         assert_eq!(store.load_key_press("cn-cn-prod").unwrap(), 0);
         assert_eq!(store.load_cumulative("cn-cn-prod").unwrap().count, 0);
         assert_eq!(
@@ -621,12 +639,12 @@ mod tests {
     fn reset_archive_skips_anonymous_accounts_and_rejects_bad_counts() {
         let directory = TestDirectory::new();
         let store = directory.store();
-        store.save_reset_archive("cn-cn-prod", "  ", 10).unwrap();
+        store.archive_and_reset("cn-cn-prod", "  ", 10).unwrap();
         assert_eq!(store.load_reset_archive("cn-cn-prod", "  ").unwrap(), 0);
         assert!(store
-            .save_reset_archive("cn-cn-prod", "account-a", MAX_SAFE_COUNT + 1)
+            .archive_and_reset("cn-cn-prod", "account-a", MAX_SAFE_COUNT + 1)
             .is_err());
-        assert!(store.save_reset_archive("", "account-a", 10).is_err());
+        assert!(store.archive_and_reset("", "account-a", 10).is_err());
     }
 
     #[test]
@@ -640,6 +658,182 @@ mod tests {
         .unwrap();
         assert_eq!(store.load_key_press("env").unwrap(), 7);
         assert_eq!(store.load_reset_archive("env", "account-a").unwrap(), 0);
+    }
+
+    #[test]
+    fn archive_and_reset_clears_counters_and_archives_in_one_transaction() {
+        let directory = TestDirectory::new();
+        let store = directory.store();
+        store.save_key_press("cn-cn-prod", 42).unwrap();
+        store.save_key_press("global-global-prod", 77).unwrap();
+        store
+            .save_cumulative("cn-cn-prod", "account-a", 1200)
+            .unwrap();
+        store
+            .save_cumulative("cn-cn-prod", "account-b", 900)
+            .unwrap();
+        store
+            .save_cumulative("global-global-prod", "account-a", 500)
+            .unwrap();
+        store.seed_reset_archive("cn-cn-prod", "account-a", 100);
+        store.seed_reset_archive("cn-cn-prod", "account-b", 200);
+        store.seed_reset_archive("global-global-prod", "account-a", 700);
+
+        store
+            .archive_and_reset("cn-cn-prod", "account-b", 1300)
+            .unwrap();
+
+        assert_eq!(store.load_key_press("cn-cn-prod").unwrap(), 0);
+        assert_eq!(
+            store.load_cumulative("cn-cn-prod").unwrap(),
+            CumulativeClickCount {
+                count: 0,
+                cuid: String::new(),
+                environment: "cn-cn-prod".into()
+            }
+        );
+        assert_eq!(
+            store.load_reset_archive("cn-cn-prod", "account-a").unwrap(),
+            100
+        );
+        assert_eq!(
+            store.load_reset_archive("cn-cn-prod", "account-b").unwrap(),
+            1300
+        );
+        assert_eq!(
+            store.load_reset_archive("cn-cn-prod", "account-c").unwrap(),
+            0
+        );
+
+        // Another environment keeps its counters and archive untouched.
+        assert_eq!(store.load_key_press("global-global-prod").unwrap(), 77);
+        assert_eq!(
+            store.load_cumulative("global-global-prod").unwrap(),
+            CumulativeClickCount {
+                count: 500,
+                cuid: "account-a".into(),
+                environment: "global-global-prod".into()
+            }
+        );
+        assert_eq!(
+            store
+                .load_reset_archive("global-global-prod", "account-a")
+                .unwrap(),
+            700
+        );
+
+        // The single atomic replacement already holds the archive and the
+        // cleared counters, and leaves no temporary file behind.
+        let data = store.read().unwrap();
+        assert!(!data.environments.contains_key("cn-cn-prod"));
+        assert_eq!(data.reset_archive["cn-cn-prod"]["account-b"], 1300);
+        assert_eq!(data.reset_archive["cn-cn-prod"].len(), 2);
+        assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&store.path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+
+    #[test]
+    fn archive_and_reset_with_empty_cuid_clears_counters_without_archive_entry() {
+        let directory = TestDirectory::new();
+        let store = directory.store();
+        store.save_key_press("cn-cn-prod", 42).unwrap();
+        store
+            .save_cumulative("cn-cn-prod", "account-a", 1200)
+            .unwrap();
+        store.seed_reset_archive("cn-cn-prod", "account-a", 100);
+
+        store.archive_and_reset("cn-cn-prod", "  ", 1300).unwrap();
+
+        assert_eq!(store.load_key_press("cn-cn-prod").unwrap(), 0);
+        assert_eq!(store.load_cumulative("cn-cn-prod").unwrap().count, 0);
+        let data = store.read().unwrap();
+        assert!(!data.environments.contains_key("cn-cn-prod"));
+        assert_eq!(data.reset_archive["cn-cn-prod"]["account-a"], 100);
+        assert_eq!(data.reset_archive["cn-cn-prod"].len(), 1);
+
+        // An environment that never had an archive must not gain an empty one.
+        store.save_key_press("cn-prod", 5).unwrap();
+        store.archive_and_reset("cn-prod", "", 900).unwrap();
+        assert_eq!(store.load_key_press("cn-prod").unwrap(), 0);
+        let data = store.read().unwrap();
+        assert!(!data.reset_archive.contains_key("cn-prod"));
+        assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn archive_and_reset_rejects_invalid_input_without_touching_data() {
+        let directory = TestDirectory::new();
+        let store = directory.store();
+        store.save_key_press("cn-cn-prod", 42).unwrap();
+        store
+            .save_cumulative("cn-cn-prod", "account-a", 1200)
+            .unwrap();
+        let original = fs::read(&store.path).unwrap();
+
+        assert!(store.archive_and_reset("", "account-a", 10).is_err());
+        assert!(store.archive_and_reset("  ", "account-a", 10).is_err());
+        assert!(store
+            .archive_and_reset("cn-cn-prod", "account-a", MAX_SAFE_COUNT + 1)
+            .is_err());
+        assert_eq!(fs::read(&store.path).unwrap(), original);
+        assert_eq!(store.load_key_press("cn-cn-prod").unwrap(), 42);
+        assert_eq!(store.load_cumulative("cn-cn-prod").unwrap().count, 1200);
+        assert_eq!(
+            store.load_reset_archive("cn-cn-prod", "account-a").unwrap(),
+            0
+        );
+        assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn archive_and_reset_leaves_store_untouched_when_persist_fails() {
+        let directory = TestDirectory::new();
+        let store = directory.store();
+        store.save_key_press("cn-cn-prod", 42).unwrap();
+        store
+            .save_cumulative("cn-cn-prod", "account-a", 1200)
+            .unwrap();
+        store.seed_reset_archive("cn-cn-prod", "account-a", 100);
+        let original = fs::read(&store.path).unwrap();
+
+        store.fail_next_write();
+        let error = store
+            .archive_and_reset("cn-cn-prod", "account-a", 1300)
+            .unwrap_err();
+        assert!(error.contains("counter_store_write_failed"), "{error}");
+        assert_eq!(fs::read(&store.path).unwrap(), original);
+        // The temporary file written before the injected failure is cleaned up.
+        assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
+        assert_eq!(store.load_key_press("cn-cn-prod").unwrap(), 42);
+        assert_eq!(
+            store.load_cumulative("cn-cn-prod").unwrap(),
+            CumulativeClickCount {
+                count: 1200,
+                cuid: "account-a".into(),
+                environment: "cn-cn-prod".into()
+            }
+        );
+        assert_eq!(
+            store.load_reset_archive("cn-cn-prod", "account-a").unwrap(),
+            100
+        );
+
+        // Retrying the same transaction succeeds once persistence works again.
+        store
+            .archive_and_reset("cn-cn-prod", "account-a", 1300)
+            .unwrap();
+        assert_eq!(store.load_key_press("cn-cn-prod").unwrap(), 0);
+        assert_eq!(
+            store.load_reset_archive("cn-cn-prod", "account-a").unwrap(),
+            1300
+        );
     }
 
     #[test]

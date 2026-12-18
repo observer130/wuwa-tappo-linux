@@ -8,6 +8,8 @@ tail -n 200 ~/.local/share/dev.w33d.wuwatappo.cn.linux/logs/app.log
 
 也可以在官方设置/关于页使用“打开日志目录”。
 
+日志由后台线程通过有界队列写入，突发大量消息时低优先级（trace/debug/info）条目可能被丢弃，warn/error 有独立预留并有丢弃计数；正常退出会 flush/drain 队列，进程被强制终止时队列末尾可能来不及落盘。
+
 ## 主窗口空白或完全透明
 
 请优先通过 `run.sh` 启动。它会设置：
@@ -91,6 +93,8 @@ grep '\[HIT\]' ~/.local/share/dev.w33d.wuwatappo.cn.linux/logs/app.log | tail
 ```bash
 grep '\[MOUSE\]' ~/.local/share/dev.w33d.wuwatappo.cn.linux/logs/app.log | tail -20
 ```
+
+`[MOUSE]` 逐次坐标日志在 release 构建中默认关闭，避免在输入热点路径上格式化日志；发布包中看不到这一类行是预期行为。排查点击命中时请使用 debug 构建，或以同一构建流程开启 debug 日志后再复现。
 
 - `target=true`：事件会送到官方前端。
 - `aux=true` / `target=false`：光标被判定在关于/面板等辅助窗口上，主窗口不应处理这次点击。若位置明显不对，请附上该行日志。

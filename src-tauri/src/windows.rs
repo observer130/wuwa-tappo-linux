@@ -1,13 +1,10 @@
-use crate::geometry::{work_area_insets, HitRegion};
+use crate::geometry::work_area_insets;
+use crate::interaction::{HitUpdate, InteractionReader, InteractionSnapshot, InteractionStore};
 use gtk::prelude::{Cast, ContainerExt, WidgetExt, WidgetExtManual};
-use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{
-    collections::BTreeMap,
-    sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        Mutex, RwLock,
-    },
+use std::sync::{
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    Arc, Mutex,
 };
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
@@ -16,6 +13,10 @@ use tauri::{
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, Rectangle};
 use x11rb::rust_connection::RustConnection;
+
+pub(crate) use crate::interaction::MainGeometry;
+
+use crate::geometry::HitRegion;
 
 pub const COMMANDS: &[&str] = &[
     "apply_main_window_position",
@@ -66,18 +67,17 @@ pub const COMMANDS: &[&str] = &[
 
 #[derive(Default)]
 pub struct WindowState {
-    hit: RwLock<HitState>,
+    /// Geometry, hit-test, auxiliary and input-decision state consumed by the
+    /// input worker. Every mutation publishes a complete immutable snapshot
+    /// through this store, so readers never see a half-applied combination.
+    interaction: InteractionStore,
     update: Mutex<Value>,
     maintenance: Mutex<Option<Value>>,
     panel_collapsed: Mutex<bool>,
     pending_login: Mutex<Option<Value>>,
     login_ready: AtomicBool,
-    auxiliary: RwLock<BTreeMap<String, HitRegion>>,
-    main_geometry: RwLock<MainGeometry>,
-    main_cursor: RwLock<Option<(f64, f64)>>,
     hit_synced: AtomicBool,
     hit_last: Mutex<Option<(usize, usize, bool, bool)>>,
-    webview_scale: RwLock<Option<f64>>,
     shape: Mutex<Option<crate::shape::InputShape>>,
     shape_last: Mutex<Option<(u8, usize)>>,
     /// The cursor kind last commanded by the frontend. WebKitGTK re-asserts
@@ -91,159 +91,63 @@ pub struct WindowState {
 }
 
 impl WindowState {
-    /// Geometry snapshot published by the main thread for the input worker.
-    pub(crate) fn main_geometry(&self) -> Option<MainGeometry> {
-        self.main_geometry
-            .read()
-            .ok()
-            .and_then(|geometry| geometry.published())
+    /// Cheap handle for the input worker (or any reader that must not touch
+    /// window, GTK or WebKit objects).
+    pub(crate) fn interaction_reader(&self) -> InteractionReader {
+        self.interaction.reader()
     }
 
-    /// Last pointer position sampled on the main thread; the input worker's
-    /// fallback when its X11 pointer query is unavailable.
-    pub(crate) fn main_cursor_position(&self) -> Option<(f64, f64)> {
-        self.main_cursor.read().ok().and_then(|cursor| *cursor)
+    pub(crate) fn interaction_snapshot(&self) -> Arc<InteractionSnapshot> {
+        self.interaction.snapshot()
     }
 
     fn publish_main_geometry(&self, geometry: MainGeometry) -> Result<(), String> {
-        *self.main_geometry.write().map_err(err)? = geometry;
+        self.interaction.publish_main_geometry(geometry);
         Ok(())
     }
 
-    fn update_main_dpr(&self, dpr: f64) {
-        if let Ok(mut geometry) = self.main_geometry.write() {
-            geometry.dpr = dpr;
-        }
+    fn publish_webview_scale(&self, scale: f64) -> bool {
+        self.interaction.publish_webview_scale(scale)
     }
 
     fn publish_main_cursor(&self, position: Option<(f64, f64)>) {
-        if let Ok(mut cursor) = self.main_cursor.write() {
-            *cursor = position;
-        }
+        self.interaction.publish_cursor(position);
+    }
+
+    fn publish_hit_update(&self, update: HitUpdate) -> (usize, usize) {
+        self.interaction.publish_hit_update(update)
+    }
+
+    fn set_force_ignore(&self, enabled: bool) -> bool {
+        self.interaction.set_force_ignore(enabled)
+    }
+
+    fn set_swallow(&self, enabled: bool) {
+        self.interaction.set_swallow(enabled);
+    }
+
+    fn set_monitor_ignore(&self, enabled: bool) {
+        self.interaction.set_monitor_ignore(enabled);
+    }
+
+    fn insert_auxiliary(&self, label: &str, region: HitRegion) {
+        self.interaction.insert_auxiliary(label, region);
+    }
+
+    fn remove_auxiliary(&self, label: &str) {
+        self.interaction.remove_auxiliary(label);
+    }
+
+    fn reported_webview_scale(&self) -> Option<f64> {
+        self.interaction.snapshot().webview_scale()
     }
 
     /// Whether the frontend temporarily swallowed the whole window (dock drag
     /// or native click forwarding). Live pointer coordinates are valid then even
     /// when the pointer is outside the normal hit regions.
     pub(crate) fn swallow_active(&self) -> bool {
-        self.hit.read().map(|hit| hit.swallow).unwrap_or(false)
+        self.interaction.snapshot().swallow_active()
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct MainGeometry {
-    /// Tauri logical window origin, in the units of `tauri_scale`.
-    pub(crate) origin_x: f64,
-    pub(crate) origin_y: f64,
-    pub(crate) tauri_scale: f64,
-    /// WebKit device pixel ratio reported through `report_webview_metrics`.
-    pub(crate) dpr: f64,
-    pub(crate) available: bool,
-}
-
-impl MainGeometry {
-    /// Only snapshots published with valid numbers may be consumed by the
-    /// input worker; the initial default value and failed refreshes stay hidden.
-    fn published(self) -> Option<Self> {
-        (self.available
-            && self.origin_x.is_finite()
-            && self.origin_y.is_finite()
-            && self.tauri_scale.is_finite()
-            && self.tauri_scale > 0.0
-            && self.dpr.is_finite()
-            && self.dpr > 0.0)
-            .then_some(self)
-    }
-
-    /// Convert a payload position in Tauri logical units to the CSS position
-    /// used by the frontend hit regions.
-    pub(crate) fn payload_to_css(self, x: f64, y: f64) -> (f64, f64) {
-        let scale = self.tauri_scale.max(f64::EPSILON);
-        (
-            x / scale - self.origin_x / scale,
-            y / scale - self.origin_y / scale,
-        )
-    }
-}
-
-#[derive(Default)]
-struct HitState {
-    regions: Vec<HitRegion>,
-    input_regions: Vec<HitRegion>,
-    window_passthrough: bool,
-    /// Official 1.0.6 flag: while a treasure chest is ready in game mode the
-    /// frontend narrows `input_regions` to the reward buttons. The XShape must
-    /// follow that set even though `window_passthrough` stays false; otherwise
-    /// the full pet silhouette keeps swallowing clicks outside the buttons.
-    chest_only_input: bool,
-    force_ignore: bool,
-    monitor_ignore: bool,
-    swallow: bool,
-}
-
-/// Whether the shape must drop every input rectangle. Only the monitor latch
-/// qualifies. The frontend's `set_main_force_cursor_ignore(true)` marks the
-/// fullscreen shell as passthrough and relies on its global hook stream,
-/// which reports true pointer coordinates even outside the window, to deliver
-/// the next interaction. Wayland has no equivalent stream, so the XShape
-/// region stays interactive — it is the only source of pointer truth over the
-/// pet — and the flag is kept for bookkeeping only.
-fn ignores_input(hit: &HitState) -> bool {
-    hit.monitor_ignore
-}
-
-/// The region set that drives the main window's XShape.
-///
-/// `input_regions` is the frontend's input-only set. It is authoritative when
-/// the window is passthrough or when the official 1.0.6 chest-only mode
-/// restricts interaction to the reward buttons; otherwise the full visual
-/// `regions` are used.
-fn active_input_regions(hit: &HitState) -> &[HitRegion] {
-    if hit.window_passthrough || hit.chest_only_input {
-        &hit.input_regions
-    } else {
-        &hit.regions
-    }
-}
-
-fn apply_hit_update(hit: &mut HitState, update: HitUpdate) -> (usize, usize) {
-    hit.regions = update.regions;
-    if update.update_native_input {
-        hit.input_regions = update.input_regions;
-    }
-    hit.window_passthrough = update.window_passthrough;
-    hit.chest_only_input = update.chest_only_input;
-    // The first region sync after startup, or after a drag restored
-    // passthrough, re-enables the interactive shape. Monitor switching has its
-    // own latch, so this must not be confused with it.
-    hit.force_ignore = false;
-    (hit.regions.len(), hit.input_regions.len())
-}
-
-/// Log deduplication key for `set_main_hit_region`. Region counts alone miss
-/// state-only changes such as toggling chest-only mode while the shape stays
-/// the same size.
-fn hit_log_signature(counts: (usize, usize), hit: &HitState) -> (usize, usize, bool, bool) {
-    (
-        counts.0,
-        counts.1,
-        hit.window_passthrough,
-        hit.chest_only_input,
-    )
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct HitUpdate {
-    regions: Vec<HitRegion>,
-    #[serde(default)]
-    input_regions: Vec<HitRegion>,
-    #[serde(default)]
-    update_native_input: bool,
-    #[serde(default)]
-    window_passthrough: bool,
-    #[serde(default)]
-    chest_only_input: bool,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -265,7 +169,7 @@ fn main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
 pub fn webview_scale(app: &AppHandle) -> f64 {
     let reported = app
         .try_state::<WindowState>()
-        .and_then(|state| state.webview_scale.read().ok().and_then(|value| *value));
+        .and_then(|state| state.reported_webview_scale());
     reported
         .filter(|value| value.is_finite() && *value > 0.0)
         .or_else(|| {
@@ -333,8 +237,8 @@ fn refresh_geometry(app: &AppHandle, label: &str) -> Result<(), String> {
     } else if label != "toast" {
         let pos = window.outer_position().map_err(err)?;
         let size = window.outer_size().map_err(err)?;
-        state.auxiliary.write().map_err(err)?.insert(
-            label.to_string(),
+        state.insert_auxiliary(
+            label,
             HitRegion {
                 left: pos.x as f64 / dpr,
                 top: pos.y as f64 / dpr,
@@ -362,10 +266,12 @@ fn refresh_main_cursor(app: &AppHandle) {
 
 fn apply_main_input_shape(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<WindowState>();
-    let dpr = webview_scale(app);
+    let interaction = state.interaction_snapshot();
+    let dpr = interaction
+        .webview_scale()
+        .unwrap_or_else(|| webview_scale(app));
     let (mode, rectangles) = {
-        let hit = state.hit.read().map_err(err)?;
-        if hit.swallow {
+        if interaction.swallow_active() {
             let mode = 2;
             let size = main_window(app)?.inner_size().map_err(err)?;
             (
@@ -377,10 +283,10 @@ fn apply_main_input_shape(app: &AppHandle) -> Result<(), String> {
                     height: size.height.min(u16::MAX as u32) as u16,
                 }],
             )
-        } else if ignores_input(&hit) {
+        } else if interaction.ignores_input() {
             (0, Vec::new())
         } else {
-            let regions = active_input_regions(&hit);
+            let regions = interaction.active_input_regions();
             let mode = 1;
             (
                 mode,
@@ -463,19 +369,8 @@ fn apply_main_input_shape(app: &AppHandle) -> Result<(), String> {
 /// appeared around a stationary pointer — KWin generates no EnterNotify for
 /// that case.
 pub(crate) fn main_shape_covers(app: &AppHandle, css_x: f64, css_y: f64) -> bool {
-    let Some(state) = app.try_state::<WindowState>() else {
-        return false;
-    };
-    let Ok(hit) = state.hit.read() else {
-        return false;
-    };
-    if hit.swallow || hit.monitor_ignore {
-        return false;
-    }
-    let regions = active_input_regions(&hit);
-    regions
-        .iter()
-        .any(|region| region.is_valid() && region.contains(css_x, css_y))
+    app.try_state::<WindowState>()
+        .is_some_and(|state| state.interaction_snapshot().main_shape_covers(css_x, css_y))
 }
 
 /// The shaped X11 window receives crossing notifications when the pointer
@@ -809,9 +704,8 @@ fn build_window(
                 let tracked = label == "main"
                     || app
                         .state::<WindowState>()
-                        .auxiliary
-                        .read()
-                        .is_ok_and(|windows| windows.contains_key(&label));
+                        .interaction_snapshot()
+                        .contains_auxiliary(&label);
                 if tracked {
                     if let Err(error) = refresh_geometry(&app, &label) {
                         eprintln!("Could not refresh {label} geometry: {error}");
@@ -830,9 +724,7 @@ fn build_window(
                     crate::lifecycle::request_exit(&app);
                     return;
                 }
-                if let Ok(mut windows) = app.state::<WindowState>().auxiliary.write() {
-                    windows.remove(&label);
-                }
+                app.state::<WindowState>().remove_auxiliary(&label);
                 if let Some(w) = app.get_webview_window(&label) {
                     if let Err(error) = w.hide() {
                         eprintln!("Could not hide {label}: {error}");
@@ -1124,11 +1016,7 @@ fn number(args: &Value, name: &str) -> Result<f64, String> {
 }
 
 fn close(app: &AppHandle, label: &str) -> Result<Value, String> {
-    app.state::<WindowState>()
-        .auxiliary
-        .write()
-        .map_err(err)?
-        .remove(label);
+    app.state::<WindowState>().remove_auxiliary(label);
     if let Some(w) = app.get_webview_window(label) {
         w.hide().map_err(err)?;
     }
@@ -1341,9 +1229,9 @@ pub fn dispatch(
                 );
                 return Err("Invalid hit region geometry".into());
             }
-            let mut hit = state.hit.write().map_err(err)?;
-            let counts = apply_hit_update(&mut hit, update);
-            let signature = hit_log_signature(counts, &hit);
+            let counts = state.publish_hit_update(update);
+            let snapshot = state.interaction_snapshot();
+            let signature = snapshot.hit_state().log_signature(counts);
             let changed = state
                 .hit_last
                 .lock()
@@ -1352,13 +1240,16 @@ pub fn dispatch(
             if changed {
                 let message = format!(
                     "[HIT] regions={} input_regions={} window_passthrough={} chest_only_input={}",
-                    counts.0, counts.1, hit.window_passthrough, hit.chest_only_input,
+                    counts.0,
+                    counts.1,
+                    snapshot.window_passthrough(),
+                    snapshot.chest_only_input(),
                 );
                 let _ = crate::system::write_message(app, "info", &message);
             }
             if counts.0 > 0 && !state.hit_synced.swap(true, Ordering::Relaxed) {
-                let sample = hit
-                    .regions
+                let sample = snapshot
+                    .regions()
                     .iter()
                     .take(12)
                     .map(|region| {
@@ -1372,7 +1263,6 @@ pub fn dispatch(
                 let message = format!("[HIT] first non-empty regions: {sample}");
                 let _ = crate::system::write_message(app, "info", &message);
             }
-            drop(hit);
             apply_main_input_shape(app)?;
         }
         "set_main_force_cursor_ignore" => {
@@ -1381,14 +1271,9 @@ pub fn dispatch(
                 .and_then(Value::as_bool)
                 .ok_or("Missing enabled state")?;
             // Bookkeeping only: the shape stays interactive (see
-            // `ignores_input`). A later hit-region sync clears the flag via
-            // `apply_hit_update`.
-            let changed = {
-                let mut hit = state.hit.write().map_err(err)?;
-                let changed = hit.force_ignore != enabled;
-                hit.force_ignore = enabled;
-                changed
-            };
+            // `ignores_input`). A later hit-region sync clears the flag with
+            // the same snapshot that publishes the new regions.
+            let changed = state.set_force_ignore(enabled);
             if changed {
                 let message = format!("[SHAPE] force_ignore={enabled} (regions kept)");
                 let _ = crate::system::write_message(app, "info", &message);
@@ -1399,7 +1284,7 @@ pub fn dispatch(
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .ok_or("Missing enabled state")?;
-            state.hit.write().map_err(err)?.swallow = enabled;
+            state.set_swallow(enabled);
             apply_main_input_shape(app)?;
         }
         "set_main_window_fullscreen_shell" => fullscreen_shell(app)?,
@@ -1427,9 +1312,9 @@ pub fn dispatch(
                         && m.size().height == height as u32
                 })
                 .ok_or("Selected display is no longer available")?;
-            state.hit.write().map_err(err)?.monitor_ignore = true;
+            state.set_monitor_ignore(true);
             if let Err(error) = apply_main_input_shape(app) {
-                state.hit.write().map_err(err)?.monitor_ignore = false;
+                state.set_monitor_ignore(false);
                 let _ = apply_main_input_shape(app);
                 return Err(error);
             }
@@ -1448,13 +1333,13 @@ pub fn dispatch(
                 Ok(())
             })();
             if let Err(error) = result {
-                state.hit.write().map_err(err)?.monitor_ignore = false;
+                state.set_monitor_ignore(false);
                 let _ = apply_main_input_shape(app);
                 return Err(error);
             }
         }
         "finish_main_window_monitor_switch" => {
-            state.hit.write().map_err(err)?.monitor_ignore = false;
+            state.set_monitor_ignore(false);
             apply_main_input_shape(app)?;
         }
         "set_main_window_content_bounds" => {
@@ -1508,14 +1393,10 @@ pub fn dispatch(
             if !(0.5..=4.0).contains(&scale) || width <= 0. || height <= 0. {
                 return Err("Invalid webview metrics".into());
             }
-            let changed = {
-                let mut current = state.webview_scale.write().map_err(err)?;
-                let changed = current.is_none_or(|value| (value - scale).abs() > f64::EPSILON);
-                *current = Some(scale);
-                changed
-            };
+            // Publishing the reported scale and the derived geometry DPR in
+            // one snapshot keeps input-thread reads internally consistent.
+            let changed = state.publish_webview_scale(scale);
             if changed {
-                state.update_main_dpr(scale);
                 let message =
                     format!("[WEBVIEW] devicePixelRatio={scale} inner={width:.0}x{height:.0}");
                 let _ = crate::system::write_message(app, "info", &message);
@@ -1634,12 +1515,11 @@ fn reset_local_data(app: &AppHandle, args: &Value) -> Result<Value, String> {
         .ok_or("Invalid failureMessage")?;
 
     let store = app.state::<crate::storage::CounterStore>();
-    store.save_reset_archive(
+    store.archive_and_reset(
         environment,
         cuid,
         local_count.max(cumulative_count.unwrap_or(0)),
     )?;
-    store.reset_environment(environment)?;
     crate::shortcuts::reset(app)?;
 
     // WebKit's clear call is asynchronous and the WebView keeps running until
@@ -1694,29 +1574,6 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
     if cfg!(debug_assertions) && std::env::args().any(|arg| arg == "--inspect") {
         w.open_devtools();
     }
-    let app_for_input = app.clone();
-    app.state::<crate::input::InputMonitor>()
-        .set_member_resolver(move |x, y| {
-            let state = app_for_input.state::<WindowState>();
-            let geometry = state.main_geometry()?;
-            let (x, y) = geometry.payload_to_css(x, y);
-            let hit = state.hit.read().ok()?;
-            hit.input_regions
-                .iter()
-                .chain(hit.regions.iter())
-                .rev()
-                .find(|r| r.contains(x, y))
-                .and_then(|r| r.member_id)
-        })?;
-    let app_for_auxiliary = app.clone();
-    app.state::<crate::input::InputMonitor>()
-        .set_auxiliary_hit_test(move |x, y| {
-            let state = app_for_auxiliary.state::<WindowState>();
-            state
-                .auxiliary
-                .read()
-                .is_ok_and(|regions| regions.values().any(|region| region.contains(x, y)))
-        })?;
     // Cursor maintenance: WebKitGTK re-asserts its DOM-derived cursor on state
     // changes and the frontend never re-sends an unchanged kind (its `er`
     // latch), so the commanded cursor is re-applied on every tick while the
@@ -1741,27 +1598,28 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::interaction::HitState;
 
     #[test]
     fn only_the_monitor_latch_ignores_input() {
         let mut hit = HitState::default();
-        assert!(!ignores_input(&hit));
+        assert!(!hit.ignores_input());
 
         // The frontend's force-ignore marks the fullscreen shell passthrough
         // but must not drop the XShape: Wayland has no global hook stream to
         // deliver the next interaction, and dropping the shape would strand a
         // stationary pointer (no EnterNotify around a restored region).
         hit.force_ignore = true;
-        assert!(!ignores_input(&hit));
+        assert!(!hit.ignores_input());
 
         hit.monitor_ignore = true;
-        assert!(ignores_input(&hit));
+        assert!(hit.ignores_input());
 
         hit.force_ignore = false;
-        assert!(ignores_input(&hit));
+        assert!(hit.ignores_input());
 
         hit.monitor_ignore = false;
-        assert!(!ignores_input(&hit));
+        assert!(!hit.ignores_input());
     }
 
     #[test]
@@ -1774,25 +1632,25 @@ mod tests {
             member_id: None,
         };
         let mut hit = HitState {
-            regions: vec![region(0.0, 100.0)],
-            input_regions: vec![region(40.0, 20.0)],
+            regions: vec![region(0.0, 100.0)].into(),
+            input_regions: vec![region(40.0, 20.0)].into(),
             ..HitState::default()
         };
 
-        assert_eq!(active_input_regions(&hit)[0].left, 0.0);
-        assert_eq!(active_input_regions(&hit)[0].width, 100.0);
+        assert_eq!(hit.active_input_regions()[0].left, 0.0);
+        assert_eq!(hit.active_input_regions()[0].width, 100.0);
 
         hit.chest_only_input = true;
-        assert_eq!(active_input_regions(&hit)[0].left, 40.0);
-        assert_eq!(active_input_regions(&hit)[0].width, 20.0);
+        assert_eq!(hit.active_input_regions()[0].left, 40.0);
+        assert_eq!(hit.active_input_regions()[0].width, 20.0);
 
         // Passthrough keeps using the input-only set, and turning chest-only
         // off must restore the full visual region.
         hit.window_passthrough = true;
-        assert_eq!(active_input_regions(&hit)[0].left, 40.0);
+        assert_eq!(hit.active_input_regions()[0].left, 40.0);
         hit.window_passthrough = false;
         hit.chest_only_input = false;
-        assert_eq!(active_input_regions(&hit)[0].left, 0.0);
+        assert_eq!(hit.active_input_regions()[0].left, 0.0);
     }
 
     #[test]
@@ -1812,17 +1670,17 @@ mod tests {
     #[test]
     fn hit_log_signature_changes_with_state_only_flags() {
         let mut hit = HitState::default();
-        let first = hit_log_signature((2, 1), &hit);
+        let first = hit.log_signature((2, 1));
 
         // Same region counts, but chest-only and passthrough must still make
         // the next payload loggable.
         hit.chest_only_input = true;
-        let second = hit_log_signature((2, 1), &hit);
+        let second = hit.log_signature((2, 1));
         assert_ne!(first, second);
         assert_eq!(second, (2, 1, false, true));
 
         hit.window_passthrough = true;
-        let third = hit_log_signature((2, 1), &hit);
+        let third = hit.log_signature((2, 1));
         assert_ne!(second, third);
         assert_eq!(third, (2, 1, true, true));
     }
@@ -1904,16 +1762,13 @@ mod tests {
             monitor_ignore: true,
             ..HitState::default()
         };
-        let counts = apply_hit_update(
-            &mut hit,
-            HitUpdate {
-                regions: Vec::new(),
-                input_regions: Vec::new(),
-                update_native_input: false,
-                window_passthrough: false,
-                chest_only_input: true,
-            },
-        );
+        let counts = hit.apply_update(HitUpdate {
+            regions: Vec::new(),
+            input_regions: Vec::new(),
+            update_native_input: false,
+            window_passthrough: false,
+            chest_only_input: true,
+        });
         assert_eq!(counts, (0, 0));
         assert!(!hit.force_ignore);
         assert!(hit.monitor_ignore);
@@ -1923,8 +1778,8 @@ mod tests {
     #[test]
     fn published_main_geometry_feeds_worker_coordinates() {
         let state = WindowState::default();
-        assert!(state.main_geometry().is_none());
-        assert!(state.main_cursor_position().is_none());
+        assert!(state.interaction_snapshot().main_geometry().is_none());
+        assert!(state.interaction_snapshot().cursor_position().is_none());
         state
             .publish_main_geometry(MainGeometry {
                 origin_x: -3840.0,
@@ -1934,7 +1789,10 @@ mod tests {
                 available: true,
             })
             .unwrap();
-        let geometry = state.main_geometry().expect("valid snapshot");
+        let geometry = state
+            .interaction_snapshot()
+            .main_geometry()
+            .expect("valid snapshot");
         assert_eq!(geometry.dpr, 1.5);
         let payload = (
             geometry.origin_x + 200.0 * geometry.tauri_scale,
@@ -1943,15 +1801,18 @@ mod tests {
         let css = geometry.payload_to_css(payload.0, payload.1);
         assert!((css.0 - 200.0).abs() < 1e-9);
         assert!((css.1 - 180.0).abs() < 1e-9);
-        state.update_main_dpr(2.0);
-        let geometry = state.main_geometry().unwrap();
+        assert!(state.publish_webview_scale(2.0));
+        let geometry = state.interaction_snapshot().main_geometry().unwrap();
         assert_eq!(geometry.dpr, 2.0);
         assert_eq!(geometry.origin_x, -3840.0);
 
         state.publish_main_cursor(Some((123.0, 456.0)));
-        assert_eq!(state.main_cursor_position(), Some((123.0, 456.0)));
+        assert_eq!(
+            state.interaction_snapshot().cursor_position(),
+            Some((123.0, 456.0))
+        );
         state.publish_main_cursor(None);
-        assert!(state.main_cursor_position().is_none());
+        assert!(state.interaction_snapshot().cursor_position().is_none());
 
         state
             .publish_main_geometry(MainGeometry {
@@ -1960,7 +1821,7 @@ mod tests {
                 ..MainGeometry::default()
             })
             .unwrap();
-        assert!(state.main_geometry().is_none());
+        assert!(state.interaction_snapshot().main_geometry().is_none());
         state
             .publish_main_geometry(MainGeometry {
                 available: true,
@@ -1969,7 +1830,7 @@ mod tests {
                 ..MainGeometry::default()
             })
             .unwrap();
-        assert!(state.main_geometry().is_some());
+        assert!(state.interaction_snapshot().main_geometry().is_some());
         state
             .publish_main_geometry(MainGeometry {
                 available: false,
@@ -1978,6 +1839,6 @@ mod tests {
                 ..MainGeometry::default()
             })
             .unwrap();
-        assert!(state.main_geometry().is_none());
+        assert!(state.interaction_snapshot().main_geometry().is_none());
     }
 }

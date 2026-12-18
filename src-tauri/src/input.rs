@@ -1,19 +1,38 @@
 use serde::Serialize;
+use std::fs::File;
 use std::io::Read;
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs::{self, File, OpenOptions},
-    mem::size_of,
+    collections::BTreeSet,
     os::fd::AsRawFd,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc, Arc, Mutex,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager};
+
+use crate::interaction::{InteractionReader, InteractionSnapshot};
+
+mod devices;
+mod evdev;
+mod pointer_hover;
+
+use devices::{
+    is_mouse_button, is_pointer_motion, AbsSnapshot, DeviceId, DeviceRemoval, FrameBuffer,
+    FrameStep, InputRouter, KeyEventEffect, MouseButtonChange,
+};
+use evdev::{
+    abs_value, decode_events, read_key_bitmap, scan_devices, PollFd, RawEvent, ABS_BRAKE, ABS_GAS,
+    ABS_HAT0X, ABS_HAT0Y, ABS_RZ, ABS_Z, EV_ABS, EV_KEY, READ_BUFFER_BYTES,
+};
+use pointer_hover::{button_targets_ui, PointerHover};
+
+/// Re-exported for the GTK thread's shape-transition witness, matching the
+/// previous public module path.
+pub(crate) use pointer_hover::shape_uncovered;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct InputStatus {
@@ -62,45 +81,25 @@ struct MouseButton {
     member_id: Option<u64>,
 }
 
-type MemberResolver = Arc<dyn Fn(f64, f64) -> Option<u64> + Send + Sync>;
-type AuxiliaryHitTest = Arc<dyn Fn(f64, f64) -> bool + Send + Sync>;
-
 struct MonitorState {
     running: AtomicBool,
     granted: AtomicBool,
-    pointer_resync: AtomicBool,
-    pointer_inside: AtomicBool,
-    /// Bumped for every evdev pointer motion (relative or absolute).
-    pointer_motion_epoch: AtomicU64,
-    /// The motion epoch at the last GDK leave. While it equals
-    /// `pointer_motion_epoch` the pointer has not moved since that leave, so
-    /// XWayland's frozen sample still equals the true position.
-    pointer_leave_motion_epoch: AtomicU64,
-    /// Latest CSS pointer sample inside the main window, frozen or live. The
-    /// GTK thread reads it in `apply_main_input_shape` to witness region
-    /// transitions the 33ms poll can step over.
-    pointer_css_sample: Mutex<Option<(f64, f64)>>,
-    /// Motion epoch of the last observed moment when the input shape did not
-    /// cover the pointer sample. A region that re-appears around a parked
-    /// pointer only re-enters after such an uncovered moment: a leave caused
-    /// by a physical exit leaves the frozen sample inside the unchanged pet
-    /// rect, and that sample must not re-open the hover. The witness is
-    /// tagged with the motion epoch instead of being cleared on the next
-    /// leave, so a transition that finishes before the leave reaches the GTK
-    /// thread still counts, while a physical move invalidates it.
-    pointer_uncovered_motion_epoch: AtomicU64,
+    pointer: PointerHover,
     pointer_emit_lock: Mutex<()>,
     error: Mutex<Option<String>>,
-    member_resolver: Mutex<Option<MemberResolver>>,
-    auxiliary_hit_test: Mutex<Option<AuxiliaryHitTest>>,
 }
 
-/// Sentinel for "no GDK leave has been processed yet". Until the first leave,
-/// XWayland's reported position can be stale from before the window mapped,
-/// so the region re-enter check must not trust it.
-const POINTER_LEAVE_EPOCH_UNSET: u64 = u64::MAX;
-
 impl MonitorState {
+    fn new() -> Self {
+        Self {
+            running: AtomicBool::new(false),
+            granted: AtomicBool::new(false),
+            pointer: PointerHover::new(),
+            pointer_emit_lock: Mutex::new(()),
+            error: Mutex::new(None),
+        }
+    }
+
     fn error(&self, message: String) {
         if let Ok(mut error) = self.error.lock() {
             *error = Some(message);
@@ -108,12 +107,9 @@ impl MonitorState {
     }
 
     /// Tag the uncovered witness with the current motion epoch. See
-    /// `pointer_uncovered_motion_epoch`.
+    /// `PointerHover::uncovered_motion_epoch`.
     fn mark_pointer_uncovered(&self) {
-        self.pointer_uncovered_motion_epoch.store(
-            self.pointer_motion_epoch.load(Ordering::Acquire),
-            Ordering::Release,
-        );
+        self.pointer.mark_uncovered();
     }
 
     fn status(&self) -> InputStatus {
@@ -192,47 +188,10 @@ impl Default for InputMonitor {
 impl InputMonitor {
     pub fn new() -> Self {
         Self {
-            state: Arc::new(MonitorState {
-                running: AtomicBool::new(false),
-                granted: AtomicBool::new(false),
-                pointer_resync: AtomicBool::new(false),
-                pointer_inside: AtomicBool::new(false),
-                pointer_motion_epoch: AtomicU64::new(0),
-                pointer_leave_motion_epoch: AtomicU64::new(POINTER_LEAVE_EPOCH_UNSET),
-                pointer_css_sample: Mutex::new(None),
-                pointer_uncovered_motion_epoch: AtomicU64::new(POINTER_LEAVE_EPOCH_UNSET),
-                pointer_emit_lock: Mutex::new(()),
-                error: Mutex::new(None),
-                member_resolver: Mutex::new(None),
-                auxiliary_hit_test: Mutex::new(None),
-            }),
+            state: Arc::new(MonitorState::new()),
             worker: Mutex::new(None),
             retiring: Mutex::new(None),
         }
-    }
-
-    pub fn set_member_resolver<F>(&self, resolver: F) -> Result<(), String>
-    where
-        F: Fn(f64, f64) -> Option<u64> + Send + Sync + 'static,
-    {
-        *self
-            .state
-            .member_resolver
-            .lock()
-            .map_err(|_| "input_router_lock_poisoned")? = Some(Arc::new(resolver));
-        Ok(())
-    }
-
-    pub fn set_auxiliary_hit_test<F>(&self, hit_test: F) -> Result<(), String>
-    where
-        F: Fn(f64, f64) -> bool + Send + Sync + 'static,
-    {
-        *self
-            .state
-            .auxiliary_hit_test
-            .lock()
-            .map_err(|_| "input_auxiliary_hit_test_lock_poisoned")? = Some(Arc::new(hit_test));
-        Ok(())
     }
 
     pub fn status(&self) -> InputStatus {
@@ -243,12 +202,12 @@ impl InputMonitor {
     /// it XWayland only reports the frozen last-inside position, so polled
     /// coordinates must not drive hover, drag or click hit-testing.
     pub fn pointer_inside(&self) -> bool {
-        self.state.pointer_inside.load(Ordering::Acquire)
+        self.state.pointer.inside()
     }
 
     /// Latest pointer sample in main-window CSS coordinates, frozen or live.
     pub(crate) fn pointer_sample(&self) -> Option<(f64, f64)> {
-        self.state.pointer_css_sample.lock().ok().and_then(|s| *s)
+        self.state.pointer.sample()
     }
 
     /// Witness that the current input shape does not cover the pointer sample.
@@ -266,8 +225,7 @@ impl InputMonitor {
     /// a re-entry at the same pixel as the leave point would otherwise not end
     /// the cleared hover state.
     pub fn mark_pointer_entered(&self) {
-        self.state.pointer_inside.store(true, Ordering::Release);
-        self.state.pointer_resync.store(true, Ordering::Release);
+        self.state.pointer.mark_entered();
     }
 
     /// The pointer left the shaped input region. Cancel a pending forced
@@ -276,19 +234,7 @@ impl InputMonitor {
     /// the hover that the leave handler has just cleared. The polling loop also
     /// drops its last sample while outside, so no residual move is emitted.
     pub fn mark_pointer_left(&self) {
-        self.state.pointer_inside.store(false, Ordering::Release);
-        self.state.pointer_resync.store(false, Ordering::Release);
-        // The uncovered witness is not cleared here: a region churn may be
-        // applied before the leave reaches this thread, and that transition
-        // must still count. It is tagged with the motion epoch instead, so a
-        // physical move invalidates it before the next leave is evaluated.
-        // Snapshot the motion counter. While it stays unchanged the pointer
-        // has not moved since this leave, so XWayland's frozen sample equals
-        // the true position and can prove a later region re-entry.
-        self.state.pointer_leave_motion_epoch.store(
-            self.state.pointer_motion_epoch.load(Ordering::Acquire),
-            Ordering::Release,
-        );
+        self.state.pointer.mark_left();
     }
 
     /// Emit a pointer move. Serialized with leave and button events so a click
@@ -342,6 +288,9 @@ impl InputMonitor {
             .map_err(|_| "input_status_lock_poisoned")? = None;
         let state = self.state.clone();
         let worker_app = app.clone();
+        let interaction = app
+            .state::<crate::windows::WindowState>()
+            .interaction_reader();
         let shortcuts = crate::shortcuts::shared(&app);
         let stop = Arc::new(AtomicBool::new(false));
         let exited = Arc::new(AtomicBool::new(false));
@@ -352,15 +301,16 @@ impl InputMonitor {
         let handle = thread::Builder::new()
             .name("wuwatappo-input".into())
             .spawn(move || {
-                run_monitor(
-                    worker_app,
+                run_monitor(MonitorLaunch {
+                    app: worker_app,
                     state,
-                    worker_stop,
-                    worker_exited,
+                    stop: worker_stop,
+                    exited: worker_exited,
                     previous_exited,
+                    interaction,
                     shortcuts,
-                    ready_sender,
-                )
+                    ready: ready_sender,
+                })
             })
             .map_err(|error| format!("input_worker_spawn_failed: {error}"))?;
         *worker = Some(WorkerHandle {
@@ -436,173 +386,27 @@ pub fn resume_input_monitor(app: AppHandle) -> Result<InputStatus, String> {
     start(app)
 }
 
-#[repr(C)]
-struct InputEvent {
-    time: libc::timeval,
-    type_: u16,
-    code: u16,
-    value: i32,
-}
-
-#[repr(C)]
-struct PollFd {
-    fd: libc::c_int,
-    events: libc::c_short,
-    revents: libc::c_short,
-}
-
-const EV_KEY: u16 = 1;
-const EV_SYN: u16 = 0;
-const EV_REL: u16 = 2;
-const EV_ABS: u16 = 3;
-const REL_X: u16 = 0x00;
-const REL_Y: u16 = 0x01;
-const ABS_X: u16 = 0x00;
-const ABS_Y: u16 = 0x01;
-const ABS_Z: u16 = 0x02;
-const ABS_RZ: u16 = 0x05;
-const ABS_GAS: u16 = 0x09;
-const ABS_BRAKE: u16 = 0x0a;
-const ABS_HAT0X: u16 = 0x10;
-const ABS_HAT0Y: u16 = 0x11;
-
-#[repr(C)]
-struct InputAbsInfo {
-    value: i32,
-    minimum: i32,
-    maximum: i32,
-    fuzz: i32,
-    flat: i32,
-    resolution: i32,
-}
-
 struct Device {
-    _path: PathBuf,
+    id: DeviceId,
+    path: PathBuf,
     file: File,
-    hat: [i32; 2],
-    hat_directions: [bool; 4],
-    triggers: [bool; 2],
-    trigger_ranges: [[i32; 2]; 2],
+    frame: FrameBuffer,
 }
 
-/// Linux exposes controller buttons as EV_KEY codes above the keyboard range.
-/// Include joystick, gamepad, and "trigger happy" mappings used by older pads.
-fn is_gamepad_button(code: u16) -> bool {
-    matches!(code, 0x120..=0x12b | 0x130..=0x13f | 0x220..=0x223 | 0x2c0..=0x2e7)
-}
-
-fn hat_axis(code: u16) -> Option<usize> {
-    match code {
-        ABS_HAT0X => Some(0),
-        ABS_HAT0Y => Some(1),
-        _ => None,
-    }
-}
-
-/// Controller triggers are exposed as buttons on some drivers and as analog
-/// axes (`ABS_Z` / `ABS_RZ`, occasionally `ABS_GAS` / `ABS_BRAKE`) on most
-/// Linux drivers. The official backend reports them as gamepad buttons.
-fn trigger_axis(code: u16) -> Option<usize> {
-    match code {
-        ABS_Z | ABS_GAS => Some(0),
-        ABS_RZ | ABS_BRAKE => Some(1),
-        _ => None,
-    }
-}
-
-/// Up, down, left, right. Keeping four independent flags matters for diagonal
-/// D-pad input: the official backend emits one press per direction transition.
-fn hat_directions(x: i32, y: i32) -> [bool; 4] {
-    [y < 0, y > 0, x < 0, x > 0]
-}
-
-fn trigger_pressed(value: i32, range: (i32, i32)) -> bool {
-    let (minimum, maximum) = range;
-    maximum > minimum && value > minimum + (maximum - minimum) / 2
-}
-
-/// Returns `Some(true)` for a press and `Some(false)` for a release.
-/// evdev value 2 is auto-repeat and must never be reported as a release.
-fn key_edge(value: i32) -> Option<bool> {
-    match value {
-        1 => Some(true),
-        0 => Some(false),
-        _ => None,
-    }
-}
-
-/// `EVIOCGABS` is `_IOR('E', 0x40 + axis, struct input_absinfo)`; on x86_64
-/// the request encodes a 24-byte payload.
-fn abs_range(file: &File, code: u16) -> Option<(i32, i32)> {
-    let mut info = InputAbsInfo {
-        value: 0,
-        minimum: 0,
-        maximum: 0,
-        fuzz: 0,
-        flat: 0,
-        resolution: 0,
-    };
-    let request = 0x8018_4540_u64 + u64::from(code);
-    let result = unsafe {
-        libc::ioctl(
-            file.as_raw_fd(),
-            request as libc::c_ulong,
-            &mut info as *mut InputAbsInfo,
-        )
-    };
-    (result == 0 && info.maximum > info.minimum).then_some((info.minimum, info.maximum))
-}
-
-fn trigger_ranges(file: &File) -> [[i32; 2]; 2] {
-    [
-        abs_range(file, ABS_Z)
-            .or_else(|| abs_range(file, ABS_GAS))
-            .map_or([0, 255], |(minimum, maximum)| [minimum, maximum]),
-        abs_range(file, ABS_RZ)
-            .or_else(|| abs_range(file, ABS_BRAKE))
-            .map_or([0, 255], |(minimum, maximum)| [minimum, maximum]),
-    ]
-}
-
-fn open_device(path: &PathBuf) -> Option<File> {
-    let file = OpenOptions::new().read(true).open(path).ok()?;
-    unsafe {
-        let flags = libc::fcntl(file.as_raw_fd(), libc::F_GETFL);
-        if flags >= 0 {
-            libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
-        }
-    }
-    Some(file)
-}
-
-fn scan_devices(devices: &mut Vec<Device>, known: &mut BTreeSet<PathBuf>) {
-    let Ok(entries) = fs::read_dir("/dev/input") else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("event"))
-        {
-            continue;
-        }
-        if known.contains(&path) {
-            continue;
-        }
-        if let Some(file) = open_device(&path) {
-            let trigger_ranges = trigger_ranges(&file);
-            known.insert(path.clone());
-            devices.push(Device {
-                _path: path,
-                file,
-                hat: [0, 0],
-                hat_directions: [false; 4],
-                triggers: [false; 2],
-                trigger_ranges,
-            });
-        }
+/// Open newly appeared devices and register fresh per-device ownership state.
+fn scan_and_add_devices(
+    devices: &mut Vec<Device>,
+    known: &mut BTreeSet<PathBuf>,
+    router: &mut InputRouter,
+) {
+    for opened in scan_devices(known) {
+        let id = router.add_device(opened.trigger_ranges);
+        devices.push(Device {
+            id,
+            path: opened.path,
+            file: opened.file,
+            frame: FrameBuffer::new(),
+        });
     }
 }
 
@@ -772,123 +576,46 @@ fn sample_from_snapshot(
 /// main thread publishes.
 fn mouse_sample(
     app: &AppHandle,
+    snapshot: &InteractionSnapshot,
     pointer: Option<&crate::pointer::PointerReader>,
 ) -> Option<(MousePosition, f64, f64)> {
-    let window_state = app.try_state::<crate::windows::WindowState>()?;
-    let geometry = window_state.main_geometry()?;
+    let geometry = snapshot.main_geometry()?;
     let (cursor_x, cursor_y) = pointer
         .and_then(crate::pointer::PointerReader::position)
-        .or_else(|| window_state.main_cursor_position())?;
+        .or_else(|| snapshot.cursor_position())?;
     let mut sample = sample_from_snapshot(geometry, cursor_x, cursor_y);
     let state = app.state::<InputMonitor>();
     // Share the CSS sample with the GTK thread: `apply_main_input_shape`
     // witnesses fast region transitions against it.
-    if let Ok(mut slot) = state.state.pointer_css_sample.lock() {
-        *slot = Some((sample.css_x, sample.css_y));
-    }
-    let (x, y) = (sample.position.x, sample.position.y);
-    let member_id = state
-        .state
-        .member_resolver
-        .lock()
-        .ok()
-        .and_then(|resolver| resolver.as_ref().and_then(|resolve| resolve(x, y)));
-    sample.position.member_id = member_id;
-    Some((sample.position, sample.global_css_x, sample.global_css_y))
-}
-
-fn over_auxiliary(app: &AppHandle, css_x: f64, css_y: f64) -> bool {
-    let state = app.state::<InputMonitor>();
     state
         .state
-        .auxiliary_hit_test
-        .lock()
-        .ok()
-        .and_then(|hit| hit.as_ref().map(|f| f(css_x, css_y)))
-        .unwrap_or(false)
-}
-
-/// The dock drag and native click forwarding temporarily make the whole window
-/// interactive (`swallow`), so live coordinates are valid even when the pointer
-/// is outside the normal hit regions.
-fn pointer_swallow_active(app: &AppHandle) -> bool {
-    app.try_state::<crate::windows::WindowState>()
-        .map(|state| state.swallow_active())
-        .unwrap_or(false)
+        .pointer
+        .record_sample(sample.css_x, sample.css_y);
+    let (x, y) = (sample.position.x, sample.position.y);
+    sample.position.member_id = snapshot.member_at_payload(x, y);
+    Some((sample.position, sample.global_css_x, sample.global_css_y))
 }
 
 /// The synthetic out-of-region position used when the pointer is outside the
 /// shaped input region. Derived from the live window origin/scale so it stays
 /// outside every hit region even on monitors with negative coordinates.
-pub(crate) fn pointer_leave_payload(app: &AppHandle) -> MousePosition {
-    let (origin_x, origin_y, scale) = app
-        .try_state::<crate::windows::WindowState>()
-        .and_then(|state| state.main_geometry())
+fn pointer_leave_payload(snapshot: &InteractionSnapshot) -> MousePosition {
+    let (origin_x, origin_y, scale) = snapshot
+        .main_geometry()
         .map(|geometry| (geometry.origin_x, geometry.origin_y, geometry.tauri_scale))
         .unwrap_or((0.0, 0.0, 1.0));
     pointer_leave_position(origin_x, origin_y, scale)
 }
 
-/// Button events still drive the global click counter, but a press that lands
-/// outside the shaped input region must not be interpreted as a UI hit. Only
-/// the pointer-inside state (or an active swallow) may receive live coordinates.
-fn button_targets_ui(pointer_inside: bool, swallow: bool) -> bool {
-    pointer_inside || swallow
-}
-
-/// Whether the "no pointer motion since the leave" proof holds, the sample
-/// lands inside the current input shape, and the shape went through an
-/// uncovered moment since the leave. KWin only re-evaluates a window's
-/// pointer focus when the pointer physically moves, so a region that
-/// appears around a stationary pointer never generates EnterNotify; the
-/// polling loop uses this to re-arm the inside state instead. The
-/// uncovered-moment requirement separates a genuine region rebuild from a
-/// physical exit: after a physical exit the frozen sample stays inside the
-/// unchanged pet rect, and no region ever stopped covering it.
-fn update_reenter_proof(state: &MonitorState, app: &AppHandle, css_x: f64, css_y: f64) -> bool {
-    let covered = crate::windows::main_shape_covers(app, css_x, css_y);
-    if !covered {
-        // Witness an uncovered sample while outside: this leave window has
-        // seen the shape stop covering the pointer, so a later re-covering
-        // may re-enter.
-        state.mark_pointer_uncovered();
-    }
-    pointer_reenter_proven(
-        state.pointer_motion_epoch.load(Ordering::Acquire),
-        state.pointer_leave_motion_epoch.load(Ordering::Acquire),
-        covered,
-        state.pointer_uncovered_motion_epoch.load(Ordering::Acquire),
-    )
-}
-
-/// Whether a shape transition stops covering the pointer sample, i.e. whether
-/// the region moved away from the pointer instead of the pointer moving away.
-/// `empty` is the mode-0 ("ignore all input") transition, which covers nothing
-/// by definition; `covers` mirrors the freshly applied mode-1 shape.
-pub(crate) fn shape_uncovered(
-    empty: bool,
-    sample: Option<(f64, f64)>,
-    covers: impl Fn(f64, f64) -> bool,
+fn update_reenter_proof(
+    state: &MonitorState,
+    snapshot: &InteractionSnapshot,
+    css_x: f64,
+    css_y: f64,
 ) -> bool {
-    if empty {
-        return true;
-    }
-    match sample {
-        Some((x, y)) => !covers(x, y),
-        None => false,
-    }
-}
-
-fn pointer_reenter_proven(
-    motion_epoch: u64,
-    leave_motion_epoch: u64,
-    covered: bool,
-    uncovered_motion_epoch: u64,
-) -> bool {
-    leave_motion_epoch != POINTER_LEAVE_EPOCH_UNSET
-        && motion_epoch == leave_motion_epoch
-        && covered
-        && uncovered_motion_epoch == leave_motion_epoch
+    state
+        .pointer
+        .update_reenter_proof(css_x, css_y, |x, y| snapshot.main_shape_covers(x, y))
 }
 
 /// The official frontend keeps the shortcut table in the native layer. The same
@@ -915,15 +642,292 @@ fn dispatch_shortcut(
     }
 }
 
-fn run_monitor(
+struct MouseSample {
+    position: MousePosition,
+    css_x: f64,
+    css_y: f64,
+    auxiliary: bool,
+    interaction: Arc<InteractionSnapshot>,
+}
+
+fn sample_mouse_event_with(
+    app: &AppHandle,
+    interaction: Arc<InteractionSnapshot>,
+    pointer: Option<&crate::pointer::PointerReader>,
+) -> Option<MouseSample> {
+    let (position, css_x, css_y) = mouse_sample(app, &interaction, pointer)?;
+    Some(MouseSample {
+        position,
+        css_x,
+        css_y,
+        auxiliary: interaction.auxiliary_contains(css_x, css_y),
+        interaction,
+    })
+}
+
+fn sample_mouse_event(
+    app: &AppHandle,
+    interaction: &InteractionReader,
+    pointer: Option<&crate::pointer::PointerReader>,
+) -> Option<MouseSample> {
+    sample_mouse_event_with(app, interaction.snapshot(), pointer)
+}
+
+fn emit_mouse_event(
+    app: &AppHandle,
+    sample: &MouseSample,
+    button: &'static str,
+    action: &'static str,
+    main_target: bool,
+) {
+    let monitor = app.state::<InputMonitor>();
+    let inside = monitor.pointer_inside();
+    let swallow = sample.interaction.swallow_active();
+    let ui_target = button_targets_ui(inside, swallow);
+    crate::logging::debug_log!(
+        app,
+        "[MOUSE] {button} {action} payload=({:.0},{:.0}) css=({:.0},{:.0}) aux={} target={main_target} inside={inside} ui={ui_target}",
+        sample.position.x,
+        sample.position.y,
+        sample.css_x,
+        sample.css_y,
+        sample.auxiliary
+    );
+    if !main_target {
+        return;
+    }
+    // Outside the shaped input region the sampled position is XWayland's
+    // frozen last-inside coordinate. Keep sending the button for the global
+    // click counter, but replace the companion move with an out-of-region
+    // sentinel so the official frontend cannot hit-test the pet or reward UI.
+    let move_position = if ui_target {
+        sample.position
+    } else {
+        pointer_leave_payload(&sample.interaction)
+    };
+    let payload = MouseButton {
+        button,
+        action,
+        member_id: if ui_target {
+            sample.position.member_id
+        } else {
+            None
+        },
+    };
+    monitor.emit_pointer_button(app, move_position, payload);
+}
+
+fn handle_mouse_button_event(
+    context: &EventContext<'_>,
+    router: &mut InputRouter,
+    device_id: DeviceId,
+    code: u16,
+    value: i32,
+) {
+    match router.mouse_button_event(device_id, code, value) {
+        MouseButtonChange::Press { button } => {
+            let Some(sample) =
+                sample_mouse_event(context.app, context.interaction, context.pointer)
+            else {
+                router.cancel_mouse_press(device_id, code);
+                return;
+            };
+            let main_target = !sample.auxiliary;
+            router.commit_mouse_press(button, main_target);
+            emit_mouse_event(context.app, &sample, button, "press", main_target);
+        }
+        MouseButtonChange::Release {
+            button,
+            main_target,
+        } => {
+            let Some(sample) =
+                sample_mouse_event(context.app, context.interaction, context.pointer)
+            else {
+                return;
+            };
+            emit_mouse_event(context.app, &sample, button, "release", main_target);
+        }
+        MouseButtonChange::Ignored => {}
+    }
+}
+
+fn key_label_for(layout: Option<&crate::layout::KeyLayout>, code: u16) -> String {
+    layout
+        .and_then(|layout| layout.label(code))
+        .unwrap_or_else(|| key_label(code))
+}
+
+fn apply_key_effect(
+    app: &AppHandle,
+    router: &InputRouter,
+    layout: Option<&crate::layout::KeyLayout>,
+    shortcuts: &crate::shortcuts::Shortcuts,
+    effect: KeyEventEffect,
+) {
+    match effect {
+        KeyEventEffect::KeyPress { code } => {
+            let key_code = if crate::shortcuts::is_modifier(code) {
+                None
+            } else {
+                layout
+                    .and_then(|layout| layout.dom_key_code(code))
+                    .or_else(|| crate::shortcuts::dom_key_code(code))
+            };
+            dispatch_shortcut(app, shortcuts, router.pressed_keys(), key_code);
+            let _ = app.emit("key-press", key_label_for(layout, code));
+        }
+        KeyEventEffect::KeyRelease { code } => {
+            let _ = app.emit("key-release", key_label_for(layout, code));
+        }
+        KeyEventEffect::GamepadPress => {
+            let _ = app.emit("gamepad-button-press", ());
+        }
+        KeyEventEffect::None => {}
+    }
+}
+
+struct DeviceFrameEvent {
+    device_id: DeviceId,
+    event: RawEvent,
+}
+
+struct EventContext<'a> {
+    app: &'a AppHandle,
+    interaction: &'a InteractionReader,
+    pointer: Option<&'a crate::pointer::PointerReader>,
+    layout: Option<&'a crate::layout::KeyLayout>,
+    shortcuts: &'a crate::shortcuts::Shortcuts,
+}
+
+fn apply_frame_event(
+    state: &MonitorState,
+    router: &mut InputRouter,
+    frame: DeviceFrameEvent,
+    context: &EventContext<'_>,
+) {
+    let DeviceFrameEvent { device_id, event } = frame;
+    if is_pointer_motion(event) {
+        // Any pointer motion invalidates the "frozen sample is still true"
+        // assumption behind the region re-enter check, so every relative or
+        // absolute pointer packet bumps the epoch.
+        state.pointer.note_motion();
+        return;
+    }
+    match event.type_ {
+        EV_ABS => {
+            let presses = router.abs_event(device_id, event.code, event.value);
+            for _ in 0..presses {
+                let _ = context.app.emit("gamepad-button-press", ());
+            }
+        }
+        EV_KEY => {
+            if is_mouse_button(event.code) {
+                handle_mouse_button_event(context, router, device_id, event.code, event.value);
+            } else {
+                let effect = router.key_event(device_id, event.code, event.value);
+                apply_key_effect(
+                    context.app,
+                    router,
+                    context.layout,
+                    context.shortcuts,
+                    effect,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Re-synchronize a device after `SYN_DROPPED` ended with `SYN_REPORT`.
+///
+/// `EVIOCGKEY` is the authoritative current key/button bitmap: only presses
+/// this device had announced and that are now up produce release events.
+/// Keys down in the bitmap but never announced by this device are not turned
+/// into synthetic presses, so a key held before monitoring began or data
+/// corrupted during the drop cannot cause a spurious click. Gamepad hat and
+/// trigger axes use `EVIOCGABS` to clear stale state without emitting presses.
+fn resync_device_state(context: &EventContext<'_>, router: &mut InputRouter, device: &Device) {
+    if let Some(bitmap) = read_key_bitmap(&device.file) {
+        let releases = router.resync_releases(device.id, &bitmap);
+        for code in releases {
+            if is_mouse_button(code) {
+                if let MouseButtonChange::Release {
+                    button,
+                    main_target,
+                } = router.mouse_button_event(device.id, code, 0)
+                {
+                    if let Some(sample) =
+                        sample_mouse_event(context.app, context.interaction, context.pointer)
+                    {
+                        emit_mouse_event(context.app, &sample, button, "release", main_target);
+                    }
+                }
+            } else {
+                let effect = router.key_event(device.id, code, 0);
+                apply_key_effect(
+                    context.app,
+                    router,
+                    context.layout,
+                    context.shortcuts,
+                    effect,
+                );
+            }
+        }
+    }
+    let snapshot = AbsSnapshot {
+        hat: [
+            abs_value(&device.file, ABS_HAT0X),
+            abs_value(&device.file, ABS_HAT0Y),
+        ],
+        triggers: [
+            abs_value(&device.file, ABS_Z).or_else(|| abs_value(&device.file, ABS_GAS)),
+            abs_value(&device.file, ABS_RZ).or_else(|| abs_value(&device.file, ABS_BRAKE)),
+        ],
+    };
+    router.resync_abs(device.id, snapshot);
+}
+
+fn emit_device_removal(context: &EventContext<'_>, removal: DeviceRemoval) {
+    let DeviceRemoval {
+        released_keys,
+        released_mouse_buttons,
+        released_gamepad_buttons: _,
+    } = removal;
+    for code in released_keys {
+        let _ = context
+            .app
+            .emit("key-release", key_label_for(context.layout, code));
+    }
+    for (button, main_target) in released_mouse_buttons {
+        if let Some(sample) = sample_mouse_event(context.app, context.interaction, context.pointer)
+        {
+            emit_mouse_event(context.app, &sample, button, "release", main_target);
+        }
+    }
+}
+
+struct MonitorLaunch {
     app: AppHandle,
     state: Arc<MonitorState>,
     stop: Arc<AtomicBool>,
     exited: Arc<AtomicBool>,
     previous_exited: Option<Arc<AtomicBool>>,
+    interaction: InteractionReader,
     shortcuts: crate::shortcuts::Shortcuts,
     ready: mpsc::SyncSender<Result<(), String>>,
-) {
+}
+
+fn run_monitor(launch: MonitorLaunch) {
+    let MonitorLaunch {
+        app,
+        state,
+        stop,
+        exited,
+        previous_exited,
+        interaction,
+        shortcuts,
+        ready,
+    } = launch;
     let _exit = WorkerExit(exited);
     if let Some(previous) = previous_exited {
         // Let a retiring worker drain its last event batch before this one
@@ -936,12 +940,13 @@ fn run_monitor(
     }
     let mut devices = Vec::new();
     let mut known = BTreeSet::new();
+    let mut router = InputRouter::new();
     let pointer = crate::pointer::PointerReader::new();
     let layout = crate::layout::KeyLayout::new();
     if layout.is_none() {
         eprintln!("[input] xkb keymap unavailable; using the US fallback mapping");
     }
-    scan_devices(&mut devices, &mut known);
+    scan_and_add_devices(&mut devices, &mut known, &mut router);
     if devices.is_empty() {
         let error = "input_permission_required".to_owned();
         state.error(error.clone());
@@ -949,21 +954,22 @@ fn run_monitor(
         return;
     }
     let _ = ready.send(Ok(()));
+    let context = EventContext {
+        app: &app,
+        interaction: &interaction,
+        pointer: pointer.as_ref(),
+        layout: layout.as_ref(),
+        shortcuts: &shortcuts,
+    };
 
-    let mut pressed_keys = BTreeSet::new();
-    // Modifier state for shortcut matching. Unlike `pressed_keys`, this ignores
-    // auto-repeat so a held Ctrl cannot drop out of a chord.
-    let mut held_keys = BTreeSet::new();
-    let mut pressed_buttons: BTreeMap<&'static str, bool> = BTreeMap::new();
-    let mut pressed_gamepad_buttons = BTreeSet::new();
     let mut last_scan = Instant::now();
     let mut last_position: Option<(f64, f64)> = None;
     let mut last_move_emit = Instant::now() - Duration::from_millis(100);
-    let mut buffer = [0u8; size_of::<InputEvent>() * 64];
+    let mut buffer = [0u8; READ_BUFFER_BYTES];
 
     while !stop.load(Ordering::Acquire) {
         if last_scan.elapsed() > Duration::from_secs(2) {
-            scan_devices(&mut devices, &mut known);
+            scan_and_add_devices(&mut devices, &mut known, &mut router);
             last_scan = Instant::now();
         }
         let mut pollfds: Vec<PollFd> = devices
@@ -1001,173 +1007,46 @@ fn run_monitor(
                         continue;
                     }
                 };
-                for offset in (0..bytes.saturating_sub(size_of::<InputEvent>() - 1))
-                    .step_by(size_of::<InputEvent>())
-                {
-                    let event = unsafe {
-                        std::ptr::read_unaligned(buffer.as_ptr().add(offset) as *const InputEvent)
-                    };
-                    if event.type_ == EV_SYN {
-                        continue;
-                    }
-                    if event.type_ == EV_REL {
-                        // Any pointer motion invalidates the "frozen sample is
-                        // still true" assumption behind the region re-enter
-                        // check, so every relative packet bumps the epoch.
-                        if matches!(event.code, REL_X | REL_Y) {
-                            state.pointer_motion_epoch.fetch_add(1, Ordering::AcqRel);
-                        }
-                        continue;
-                    }
-                    if event.type_ == EV_ABS {
-                        // Absolute pointer devices (touchscreens, tablets)
-                        // report position as ABS_X/ABS_Y. Gamepad left sticks
-                        // reuse the same codes; a stray bump only suppresses
-                        // the re-enter check, which is the safe direction.
-                        if matches!(event.code, ABS_X | ABS_Y) {
-                            state.pointer_motion_epoch.fetch_add(1, Ordering::AcqRel);
-                            continue;
-                        }
-                        if let Some(axis) = hat_axis(event.code) {
-                            let device = &mut devices[index];
-                            device.hat[axis] = event.value;
-                            let directions = hat_directions(device.hat[0], device.hat[1]);
-                            for (direction, pressed) in directions.iter().enumerate() {
-                                if *pressed && !device.hat_directions[direction] {
-                                    let _ = app.emit("gamepad-button-press", ());
-                                }
+                for event in decode_events(&buffer[..bytes]) {
+                    let step = devices[index].frame.push(event);
+                    match step {
+                        FrameStep::Collecting => {}
+                        FrameStep::Ready => {
+                            let device_id = devices[index].id;
+                            let frame = devices[index].frame.take_frame();
+                            for frame_event in frame {
+                                apply_frame_event(
+                                    &state,
+                                    &mut router,
+                                    DeviceFrameEvent {
+                                        device_id,
+                                        event: frame_event,
+                                    },
+                                    &context,
+                                );
                             }
-                            device.hat_directions = directions;
-                        } else if let Some(trigger) = trigger_axis(event.code) {
-                            let device = &mut devices[index];
-                            let range = (
-                                device.trigger_ranges[trigger][0],
-                                device.trigger_ranges[trigger][1],
-                            );
-                            let pressed = trigger_pressed(event.value, range);
-                            if pressed && !device.triggers[trigger] {
-                                let _ = app.emit("gamepad-button-press", ());
-                            }
-                            device.triggers[trigger] = pressed;
                         }
-                        continue;
-                    }
-                    if event.type_ != EV_KEY {
-                        continue;
-                    }
-                    if (272..=274).contains(&event.code) {
-                        let button = match event.code {
-                            272 => "left",
-                            273 => "right",
-                            _ => "middle",
-                        };
-                        let pressed = event.value == 1;
-                        if pressed && pressed_buttons.contains_key(button) {
-                            continue;
+                        FrameStep::Resync => {
+                            resync_device_state(&context, &mut router, &devices[index]);
                         }
-                        let Some((position, css_x, css_y)) = mouse_sample(&app, pointer.as_ref())
-                        else {
-                            continue;
-                        };
-                        let auxiliary = over_auxiliary(&app, css_x, css_y);
-                        let main_target = if pressed {
-                            let main = !auxiliary;
-                            pressed_buttons.insert(button, main);
-                            main
-                        } else {
-                            pressed_buttons.remove(button).unwrap_or(false)
-                        };
-                        let monitor = app.state::<InputMonitor>();
-                        let inside = monitor.pointer_inside();
-                        let swallow = pointer_swallow_active(&app);
-                        let ui_target = button_targets_ui(inside, swallow);
-                        let action = if pressed { "press" } else { "release" };
-                        let message = format!(
-                            "[MOUSE] {button} {action} payload=({:.0},{:.0}) css=({:.0},{:.0}) aux={auxiliary} target={main_target} inside={inside} ui={ui_target}",
-                            position.x, position.y, css_x, css_y
-                        );
-                        let _ = crate::system::write_message(&app, "info", &message);
-                        if !main_target {
-                            continue;
-                        }
-                        // Outside the shaped input region the sampled position is
-                        // XWayland's frozen last-inside coordinate. Keep sending the
-                        // button for the global click counter, but replace the
-                        // companion move with an out-of-region sentinel so the
-                        // official frontend cannot hit-test the pet or reward UI.
-                        let move_position = if ui_target {
-                            position
-                        } else {
-                            pointer_leave_payload(&app)
-                        };
-                        let payload = MouseButton {
-                            button,
-                            action,
-                            member_id: if ui_target { position.member_id } else { None },
-                        };
-                        monitor.emit_pointer_button(&app, move_position, payload);
-                    } else if is_gamepad_button(event.code) {
-                        if event.value == 1 {
-                            if pressed_gamepad_buttons.insert(event.code) {
-                                let _ = app.emit("gamepad-button-press", ());
-                            }
-                        } else if event.value == 0 {
-                            pressed_gamepad_buttons.remove(&event.code);
-                        }
-                    } else if event.code < 256 {
-                        // evdev value 2 is auto-repeat. The official backend
-                        // only releases a key on the matching key-up event.
-                        let Some(down) = key_edge(event.value) else {
-                            continue;
-                        };
-                        if down {
-                            held_keys.insert(event.code);
-                        } else {
-                            held_keys.remove(&event.code);
-                        }
-                        if down {
-                            if !pressed_keys.insert(event.code) {
-                                continue;
-                            }
-                            let key_code = if crate::shortcuts::is_modifier(event.code) {
-                                None
-                            } else {
-                                layout
-                                    .as_ref()
-                                    .and_then(|layout| layout.dom_key_code(event.code))
-                                    .or_else(|| crate::shortcuts::dom_key_code(event.code))
-                            };
-                            dispatch_shortcut(&app, &shortcuts, &held_keys, key_code);
-                        } else if !pressed_keys.remove(&event.code) {
-                            continue;
-                        }
-                        let label = layout
-                            .as_ref()
-                            .and_then(|layout| layout.label(event.code))
-                            .unwrap_or_else(|| key_label(event.code));
-                        let _ = app.emit(if down { "key-press" } else { "key-release" }, label);
                     }
                 }
             }
             for index in stale.into_iter().rev() {
                 if index < devices.len() {
                     let device = devices.remove(index);
-                    known.remove(&device._path);
-                    // Releases from the removed device will never arrive.
-                    pressed_keys.clear();
-                    held_keys.clear();
-                    pressed_buttons.clear();
-                    pressed_gamepad_buttons.clear();
+                    known.remove(&device.path);
+                    let removal = router.remove_device(device.id);
+                    emit_device_removal(&context, removal);
                 }
             }
         }
         // Cursor movement is polled so it also works for absolute/touchpad devices.
-        if state.pointer_resync.swap(false, Ordering::AcqRel)
-            && state.pointer_inside.load(Ordering::Acquire)
-        {
+        if state.pointer.take_resync() && state.pointer.inside() {
             last_position = None;
         }
-        if !state.pointer_inside.load(Ordering::Acquire) && !pointer_swallow_active(&app) {
+        let snapshot = interaction.snapshot();
+        if !state.pointer.inside() && !snapshot.swallow_active() {
             // Outside the shaped input region XWayland reports the frozen
             // last-inside coordinate while the pointer travels over native
             // Wayland surfaces, and stays live while it is over other X
@@ -1183,30 +1062,34 @@ fn run_monitor(
             // proves a re-entry.
             if last_move_emit.elapsed() >= Duration::from_millis(33) {
                 last_move_emit = Instant::now();
-                if let Some((_position, css_x, css_y)) = mouse_sample(&app, pointer.as_ref()) {
-                    if over_auxiliary(&app, css_x, css_y) {
+                if let Some(sample) = sample_mouse_event_with(&app, snapshot, pointer.as_ref()) {
+                    if sample.auxiliary {
                         last_position = None;
-                    } else if update_reenter_proof(&state, &app, css_x, css_y) {
+                    } else if update_reenter_proof(
+                        &state,
+                        &sample.interaction,
+                        sample.css_x,
+                        sample.css_y,
+                    ) {
                         // No motion since the leave, the sample is the true
                         // position, it lands on the current shape, and the
                         // shape went through an uncovered moment since the
                         // leave: a region rebuilt around the parked pointer.
                         // Re-arm the inside state (resync forces the next
                         // sample out) because KWin will not.
-                        state.pointer_inside.store(true, Ordering::Release);
-                        state.pointer_resync.store(true, Ordering::Release);
+                        state.pointer.mark_entered();
                         last_position = None;
-                        let _ = crate::system::write_message(
+                        crate::logging::debug_log!(
                             &app,
-                            "info",
-                            "[POINTER] re-entered hit region without motion",
+                            "[POINTER] re-entered hit region without motion"
                         );
                     }
                 }
             }
         } else if last_move_emit.elapsed() >= Duration::from_millis(33) {
-            if let Some((position, css_x, css_y)) = mouse_sample(&app, pointer.as_ref()) {
-                if !over_auxiliary(&app, css_x, css_y) {
+            if let Some(sample) = sample_mouse_event_with(&app, snapshot, pointer.as_ref()) {
+                if !sample.auxiliary {
+                    let position = sample.position;
                     let changed = last_position
                         .map(|(x, y)| {
                             (x - position.x).abs() > 0.01 || (y - position.y).abs() > 0.01
@@ -1229,6 +1112,11 @@ fn run_monitor(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::devices::*;
+    use crate::input::evdev::{
+        ABS_X, ABS_Y, EV_REL, EV_SYN, REL_X, REL_Y, SYN_DROPPED, SYN_REPORT,
+    };
+    use crate::input::pointer_hover::{pointer_reenter_proven, POINTER_LEAVE_EPOCH_UNSET};
 
     #[test]
     fn pointer_leave_payload_maps_outside_the_viewport() {
@@ -1274,16 +1162,16 @@ mod tests {
     fn pointer_crossing_state_gates_ui_events() {
         let monitor = InputMonitor::new();
         assert!(!monitor.pointer_inside());
-        assert!(!monitor.state.pointer_resync.load(Ordering::Acquire));
+        assert!(!monitor.state.pointer.resync_pending());
 
         monitor.mark_pointer_entered();
         assert!(monitor.pointer_inside());
-        assert!(monitor.state.pointer_resync.swap(false, Ordering::AcqRel));
+        assert!(monitor.state.pointer.take_resync());
         assert!(button_targets_ui(true, false));
 
         monitor.mark_pointer_left();
         assert!(!monitor.pointer_inside());
-        assert!(!monitor.state.pointer_resync.load(Ordering::Acquire));
+        assert!(!monitor.state.pointer.resync_pending());
         assert!(!button_targets_ui(false, false));
         assert!(
             button_targets_ui(false, true),
@@ -1291,70 +1179,43 @@ mod tests {
         );
 
         monitor.mark_pointer_entered();
-        assert!(monitor.state.pointer_resync.swap(false, Ordering::AcqRel));
+        assert!(monitor.state.pointer.take_resync());
     }
 
     #[test]
     fn mark_pointer_left_snapshots_the_motion_epoch() {
         let monitor = InputMonitor::new();
         assert_eq!(
-            monitor
-                .state
-                .pointer_leave_motion_epoch
-                .load(Ordering::Acquire),
+            monitor.state.pointer.leave_motion_epoch(),
             POINTER_LEAVE_EPOCH_UNSET
         );
-        monitor
-            .state
-            .pointer_motion_epoch
-            .store(3, Ordering::Release);
+        for _ in 0..3 {
+            monitor.state.pointer.note_motion();
+        }
         monitor.mark_pointer_left();
-        assert_eq!(
-            monitor
-                .state
-                .pointer_leave_motion_epoch
-                .load(Ordering::Acquire),
-            3
-        );
+        assert_eq!(monitor.state.pointer.leave_motion_epoch(), 3);
     }
 
     #[test]
     fn pointer_uncovered_witness_is_tagged_with_the_motion_epoch() {
         let monitor = InputMonitor::new();
         assert_eq!(
-            monitor
-                .state
-                .pointer_uncovered_motion_epoch
-                .load(Ordering::Acquire),
+            monitor.state.pointer.uncovered_motion_epoch(),
             POINTER_LEAVE_EPOCH_UNSET
         );
-        monitor
-            .state
-            .pointer_motion_epoch
-            .store(4, Ordering::Release);
+        for _ in 0..4 {
+            monitor.state.pointer.note_motion();
+        }
         monitor.mark_pointer_uncovered();
-        assert_eq!(
-            monitor
-                .state
-                .pointer_uncovered_motion_epoch
-                .load(Ordering::Acquire),
-            4
-        );
+        assert_eq!(monitor.state.pointer.uncovered_motion_epoch(), 4);
         // A leave does not erase the witness: a region churn may be applied
         // before the leave reaches the GTK thread, and that transition still
         // happened after the last physical motion.
-        monitor
-            .state
-            .pointer_motion_epoch
-            .store(9, Ordering::Release);
+        for _ in 0..5 {
+            monitor.state.pointer.note_motion();
+        }
         monitor.mark_pointer_left();
-        assert_eq!(
-            monitor
-                .state
-                .pointer_uncovered_motion_epoch
-                .load(Ordering::Acquire),
-            4
-        );
+        assert_eq!(monitor.state.pointer.uncovered_motion_epoch(), 4);
         // After a real move the old witness cannot prove the re-entry; a new
         // uncovered moment is tagged with the new epoch and does.
         assert!(!pointer_reenter_proven(9, 9, true, 4));
@@ -1449,16 +1310,9 @@ mod tests {
         let state = MonitorState {
             running: AtomicBool::new(false),
             granted: AtomicBool::new(true),
-            pointer_resync: AtomicBool::new(false),
-            pointer_inside: AtomicBool::new(false),
-            pointer_motion_epoch: AtomicU64::new(0),
-            pointer_leave_motion_epoch: AtomicU64::new(POINTER_LEAVE_EPOCH_UNSET),
-            pointer_css_sample: Mutex::new(None),
-            pointer_uncovered_motion_epoch: AtomicU64::new(POINTER_LEAVE_EPOCH_UNSET),
+            pointer: PointerHover::new(),
             pointer_emit_lock: Mutex::new(()),
             error: Mutex::new(Some("input_monitor_not_running".into())),
-            member_resolver: Mutex::new(None),
-            auxiliary_hit_test: Mutex::new(None),
         };
         let status = state.status();
         assert!(status.granted);
@@ -1502,6 +1356,84 @@ mod tests {
         assert!((sample.css_y - 200.0).abs() < 1e-9);
         assert!((sample.position.x - 600.0).abs() < 1e-9);
         assert!((sample.position.y - 500.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn syn_dropped_data_frame_does_not_update_pointer_epoch_or_sample() {
+        let monitor = InputMonitor::new();
+        monitor.state.pointer.record_sample(12.0, 34.0);
+        let pointer = &monitor.state.pointer;
+        let mut frame = FrameBuffer::new();
+        let dropped = [
+            RawEvent {
+                type_: EV_SYN,
+                code: SYN_DROPPED,
+                value: 0,
+            },
+            RawEvent {
+                type_: EV_REL,
+                code: REL_X,
+                value: 7,
+            },
+            RawEvent {
+                type_: EV_REL,
+                code: REL_Y,
+                value: -3,
+            },
+            RawEvent {
+                type_: EV_ABS,
+                code: ABS_X,
+                value: 500,
+            },
+            RawEvent {
+                type_: EV_ABS,
+                code: ABS_Y,
+                value: 700,
+            },
+            RawEvent {
+                type_: EV_SYN,
+                code: SYN_REPORT,
+                value: 0,
+            },
+        ];
+        for event in dropped {
+            match frame.push(event) {
+                FrameStep::Ready => {
+                    for frame_event in frame.take_frame() {
+                        if is_pointer_motion(frame_event) {
+                            pointer.note_motion();
+                        }
+                    }
+                }
+                FrameStep::Collecting | FrameStep::Resync => {}
+            }
+        }
+        assert_eq!(pointer.motion_epoch(), 0);
+        assert_eq!(pointer.sample(), Some((12.0, 34.0)));
+
+        // A complete valid frame is delivered and bumps the epoch.
+        assert_eq!(
+            frame.push(RawEvent {
+                type_: EV_REL,
+                code: REL_X,
+                value: 2,
+            }),
+            FrameStep::Collecting
+        );
+        assert_eq!(
+            frame.push(RawEvent {
+                type_: EV_SYN,
+                code: SYN_REPORT,
+                value: 0,
+            }),
+            FrameStep::Ready
+        );
+        for frame_event in frame.take_frame() {
+            if is_pointer_motion(frame_event) {
+                pointer.note_motion();
+            }
+        }
+        assert_eq!(pointer.motion_epoch(), 1);
     }
 
     #[test]
