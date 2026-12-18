@@ -156,7 +156,6 @@ fn global_policy() -> &'static LogPolicy {
 /// Whether per-event debug logs (for example `[MOUSE]` coordinates) may be
 /// formatted and enqueued. Hot paths must check this before `format!`; the
 /// `debug_log!` macro does that.
-#[allow(dead_code)] // Public gate for the upcoming input hot-path wiring.
 pub(crate) fn debug_enabled() -> bool {
     global_policy().debug_enabled()
 }
@@ -179,7 +178,6 @@ pub(crate) fn set_info_enabled(enabled: bool) {
 
 /// Format and enqueue a debug message only when debug logging is enabled. Use
 /// this for rare debug messages whose formatting is already cheap.
-#[allow(dead_code)] // Public API for debug-gated call sites.
 pub(crate) fn debug_message(app: &AppHandle, message: &str) -> Result<(), String> {
     if !debug_enabled() {
         return Ok(());
@@ -208,7 +206,6 @@ pub(crate) fn info_message(app: &AppHandle, message: &str) -> Result<(), String>
 ///     css_y
 /// );
 /// ```
-#[allow(unused_macros)] // Public macro for input/hot-path call sites.
 macro_rules! debug_log {
     ($app:expr, $($arg:tt)*) => {{
         if $crate::logging::debug_enabled() {
@@ -227,7 +224,6 @@ macro_rules! info_log {
     }};
 }
 
-#[allow(unused_imports)]
 pub(crate) use debug_log;
 #[allow(unused_imports)]
 pub(crate) use info_log;

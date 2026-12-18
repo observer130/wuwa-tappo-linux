@@ -17,7 +17,7 @@ Wuwa Tappo Linux 由两半组成：**官方静态前端**和**重建的 Linux �
 │  Rust 后端（src-tauri/src）                                  │
 │   ├─ lib.rs      命令路由、插件与生命周期                     │
 │   ├─ windows.rs  窗口生命周期、几何、命中区域、光标穿透         │
-│   ├─ input.rs    evdev 全局键鼠监听                          │
+│   ├─ input/      evdev 全局监听、设备状态与悬停状态机         │
 │   ├─ socket.rs   官方 WebSocket 原生代理                     │
 │   ├─ storage.rs  点击计数持久化                              │
 │   ├─ logging.rs  有界异步日志、脱敏、轮转与权限               │
@@ -39,7 +39,7 @@ Wuwa Tappo Linux 由两半组成：**官方静态前端**和**重建的 Linux �
 
 `main` 之外的所有窗口都是按需创建、关闭时仅 `hide`，再次打开复用实例。主窗口关闭时，如果托盘创建成功则隐藏到托盘；托盘菜单的“退出”会走前端 `quitApp` 的保存计数/断开 Socket 流程。托盘不可用或创建失败时关闭主窗口直接退出，避免留下无法唤出的后台进程和单实例锁。`F9` 在窗口隐藏到托盘时也会恢复窗口。登录窗口通过 `login_window_ready` + `login-modal-open` 事件避免首帧竞态。
 
-退出与重启由原生层结束进程。前端 `quitApp` / `restartApp` 先发 `cat-persist-clicks-before-exit` 与 `cat-disconnect-socket-before-exit` 并等待对应的 `done` 事件；后端立即回 `cat-persist-clicks-done`（点击计数由前端在每次上报成功时写盘）并在 `cat-disconnect-socket-before-exit` 时关闭 Socket，再回 `cat-disconnect-socket-done`。随后 `exit_app` / `restart_app` 隐藏窗口，在独立线程中等待 100 ms 后按“关闭 Socket → 停止输入监听 → 释放单实例锁”的顺序清理并调用 `std::process::exit(0)`；`RunEvent::Exit` 复用同一幂等清理。在 GTK 事件回调里同步走 Tauri 的优雅退出会在 WebKitGTK teardown 阶段卡死，关闭窗口路径也使用同一方式。所有终止入口由 `lifecycle` 模块统一协调，首个退出或重启请求生效，重复请求被忽略；重启只有在替换进程启动成功后才退出当前进程，启动失败会重新获取单实例锁、继续运行并向调用方返回错误。
+退出与重启由原生层结束进程。前端 `quitApp` / `restartApp` 先发 `cat-persist-clicks-before-exit` 与 `cat-disconnect-socket-before-exit` 并等待对应的 `done` 事件；后端立即回 `cat-persist-clicks-done`（点击计数由前端在每次上报成功时写盘）并在 `cat-disconnect-socket-before-exit` 时关闭 Socket，再回 `cat-disconnect-socket-done`。随后 `exit_app` / `restart_app` 隐藏窗口，在独立线程中等待 100 ms 后按“关闭 Socket → 停止输入监听 → flush/drain 并停止日志服务 → 释放单实例锁”的顺序清理并调用 `std::process::exit(0)`；`RunEvent::Exit` 复用同一幂等清理。在 GTK 事件回调里同步走 Tauri 的优雅退出会在 WebKitGTK teardown 阶段卡死，关闭窗口路径也使用同一方式。所有终止入口由 `lifecycle` 模块统一协调，首个退出或重启请求生效，重复请求被忽略；重启只有在替换进程启动成功后才退出当前进程，启动失败会重新获取单实例锁、继续运行并向调用方返回错误。
 
 ## 命令路由
 
@@ -92,7 +92,8 @@ Linux 上 GTK 可能通过 XSettings 应用 1.25/1.5 等分数缩放，而 Tauri
   - 模拟扳机（`ABS_Z`/`ABS_RZ`，兼容 `ABS_GAS`/`ABS_BRAKE`）超过轴范围中点时发一次 `gamepad-button-press`，松手不发 release。
 - 指针位置通过独立的 XCB 连接查询 X11 根窗口，避免 Tao/GDK 在后台线程返回启动时的缓存坐标。输入区域生效后，指针位于桌宠上时 XWayland 会持续更新该坐标。
 - 鼠标移动以 33 ms 节流轮询：`pointer_inside`（指针位于主窗口输入区域，由 GDK enter/leave 通知维护）为真时上报实时采样；区域外一律不转发移动（冻结采样不是真值，其他 X 窗口上的实时采样按本窗口 CSS 空间命中测试会点亮幻影悬停），只做辅助窗口判定与自动恢复检测，区域外按键的伴随移动改用窗外哨兵坐标。自最近一次 leave 起没有指针运动、且采样落回当前生效命中区域内时，自动恢复 `pointer_inside`（KWin 在区域重新盖住静止指针时不会重发 enter）。swallow（拖动/点击转发）期间即使指针离开普通命中区域也使用实时坐标。
-- 输入线程只读取主线程发布的窗口几何、WebKit DPR 与光标快照，不在工作线程调用会派发到 GTK 主循环的 Tauri 窗口 getter；主线程停止监听时只发出停止信号，由独立回收线程 join，避免主线程与输入线程互相等待。
+- 窗口线程把几何、WebKit DPR 与缩放、光标回落位置、命中区域与模式标志、辅助窗口命中区作为一个不可变 `InteractionSnapshot` 整体发布；读方取一次 `InteractionReader::snapshot()` 后无锁使用同一版本，不会在一次鼠标决策中混用新旧几何、命中区和 swallow 状态。输入线程只通过该快照读取窗口状态，不在工作线程调用会派发到 GTK 主循环的 Tauri 窗口 getter；主线程停止监听时只发出停止信号，由独立回收线程 join，避免主线程与输入线程互相等待。
+- 输入处理按设备帧缓冲到 `SYN_REPORT`、按设备记录按键/鼠标/手柄所有权，`SYN_DROPPED` 后用 `EVIOCGKEY`/`EVIOCGABS` 重新同步：只释放已声明且当前松开的键，不为位图中从未声明的按下状态合成事件。设备拔出时只清理其拥有的状态；重复插入同一路径会得到全新的所有权记录。
 - 按键去重、鼠标按下状态与手柄按住状态由后端维护，避免重复计数。
 - 需要 `input` 组读权限；失败时前端显示可恢复提示，并提供 `resume_input_monitor`。
 
@@ -122,7 +123,7 @@ Linux 上 GTK 可能通过 XSettings 应用 1.25/1.5 等分数缩放，而 Tauri
 - 计数上限为 JavaScript 安全整数 `2^53-1`，超出直接报错而不是静默截断。
 - `logging.rs` 负责日志落盘：单条在写入前对 URL 查询串、token、Cookie、Authorization、Bearer 等脱敏，转义换行与控制字符，并截断到 32K 字符；调用方只入有界队列，由单个后台线程按 FIFO 顺序写入，不在输入/窗口路径做文件 I/O。队列满时丢弃低优先级（trace/debug/info），warn/error 有预留容量并可淘汰最旧的等待中低优先级条目；全部槽位都是高优先级时新消息返回错误并计数，不静默丢失。日志目录 0700、文件 0600，单文件超过 2 MiB 滚动为 `app.log.1`。退出时先 flush 再 drain/停止后台线程。`system::write_message` 保留为兼容包装。
 - 逐次鼠标坐标类 debug 日志默认在 release 构建禁用、debug 构建开启，可通过 `logging::debug_enabled` / `set_debug_enabled` 与 `debug_log!` 宏控制；宏在禁用时不格式化参数也不入队。info 日志同样可用 `info_enabled` / `set_info_enabled` 与 `info_log!` 控制；warn/error 始终放行。
-- `reset_local_data`（设置页“清除全部本地缓存”）先按 `environment`/`cuid` 把重置前的总点击数写入 `reset_archive`，再清空该环境的计数与快捷键配置，并写入 `.reset-pending` 标记后重启；下次启动在创建 WebView 之前删除 WebKit 的缓存与 LocalStorage（保留计数与日志），再次登录时 `load_reset_click_archive` 返回存档值，前端据此恢复总点击数。
+- `reset_local_data`（设置页“清除全部本地缓存”）按 `environment`/`cuid` 把重置前的总点击数写入 `reset_archive`，并在同一把锁、同一次原子写中清空该环境的全部计数；写入失败时磁盘上的计数与归档保持原样。随后重置快捷键配置、写入 `.reset-pending` 标记并重启；下次启动在创建 WebView 之前删除 WebKit 的缓存与 LocalStorage（保留计数与日志），再次登录时 `load_reset_click_archive` 返回存档值，前端据此恢复总点击数。
 - `run_network_diagnostics` 只接受官方 HTTPS 主机（API host 固定，资源 host 限定 `*.kurogames-global.com`），对 443 做带超时的连通性探测，返回 `status`（`complete`/`timeout`/`network_error`）与资源地址；只探测 TCP 443 可达性，不代表 TLS 握手或 HTTP 请求可用。同一 `runId` 的重复调用返回 `already_collected`，不会重复探测，且只有 `complete` 结果会被记忆，失败后的重试仍会重新探测。
 
 ## 前端补丁流水线

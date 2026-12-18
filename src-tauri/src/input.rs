@@ -14,6 +14,8 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::interaction::{InteractionReader, InteractionSnapshot};
+
 mod devices;
 mod evdev;
 mod pointer_hover;
@@ -79,17 +81,12 @@ struct MouseButton {
     member_id: Option<u64>,
 }
 
-type MemberResolver = Arc<dyn Fn(f64, f64) -> Option<u64> + Send + Sync>;
-type AuxiliaryHitTest = Arc<dyn Fn(f64, f64) -> bool + Send + Sync>;
-
 struct MonitorState {
     running: AtomicBool,
     granted: AtomicBool,
     pointer: PointerHover,
     pointer_emit_lock: Mutex<()>,
     error: Mutex<Option<String>>,
-    member_resolver: Mutex<Option<MemberResolver>>,
-    auxiliary_hit_test: Mutex<Option<AuxiliaryHitTest>>,
 }
 
 impl MonitorState {
@@ -100,8 +97,6 @@ impl MonitorState {
             pointer: PointerHover::new(),
             pointer_emit_lock: Mutex::new(()),
             error: Mutex::new(None),
-            member_resolver: Mutex::new(None),
-            auxiliary_hit_test: Mutex::new(None),
         }
     }
 
@@ -199,30 +194,6 @@ impl InputMonitor {
         }
     }
 
-    pub fn set_member_resolver<F>(&self, resolver: F) -> Result<(), String>
-    where
-        F: Fn(f64, f64) -> Option<u64> + Send + Sync + 'static,
-    {
-        *self
-            .state
-            .member_resolver
-            .lock()
-            .map_err(|_| "input_router_lock_poisoned")? = Some(Arc::new(resolver));
-        Ok(())
-    }
-
-    pub fn set_auxiliary_hit_test<F>(&self, hit_test: F) -> Result<(), String>
-    where
-        F: Fn(f64, f64) -> bool + Send + Sync + 'static,
-    {
-        *self
-            .state
-            .auxiliary_hit_test
-            .lock()
-            .map_err(|_| "input_auxiliary_hit_test_lock_poisoned")? = Some(Arc::new(hit_test));
-        Ok(())
-    }
-
     pub fn status(&self) -> InputStatus {
         self.state.status()
     }
@@ -317,6 +288,9 @@ impl InputMonitor {
             .map_err(|_| "input_status_lock_poisoned")? = None;
         let state = self.state.clone();
         let worker_app = app.clone();
+        let interaction = app
+            .state::<crate::windows::WindowState>()
+            .interaction_reader();
         let shortcuts = crate::shortcuts::shared(&app);
         let stop = Arc::new(AtomicBool::new(false));
         let exited = Arc::new(AtomicBool::new(false));
@@ -327,15 +301,16 @@ impl InputMonitor {
         let handle = thread::Builder::new()
             .name("wuwatappo-input".into())
             .spawn(move || {
-                run_monitor(
-                    worker_app,
+                run_monitor(MonitorLaunch {
+                    app: worker_app,
                     state,
-                    worker_stop,
-                    worker_exited,
+                    stop: worker_stop,
+                    exited: worker_exited,
                     previous_exited,
+                    interaction,
                     shortcuts,
-                    ready_sender,
-                )
+                    ready: ready_sender,
+                })
             })
             .map_err(|error| format!("input_worker_spawn_failed: {error}"))?;
         *worker = Some(WorkerHandle {
@@ -601,13 +576,13 @@ fn sample_from_snapshot(
 /// main thread publishes.
 fn mouse_sample(
     app: &AppHandle,
+    snapshot: &InteractionSnapshot,
     pointer: Option<&crate::pointer::PointerReader>,
 ) -> Option<(MousePosition, f64, f64)> {
-    let window_state = app.try_state::<crate::windows::WindowState>()?;
-    let geometry = window_state.main_geometry()?;
+    let geometry = snapshot.main_geometry()?;
     let (cursor_x, cursor_y) = pointer
         .and_then(crate::pointer::PointerReader::position)
-        .or_else(|| window_state.main_cursor_position())?;
+        .or_else(|| snapshot.cursor_position())?;
     let mut sample = sample_from_snapshot(geometry, cursor_x, cursor_y);
     let state = app.state::<InputMonitor>();
     // Share the CSS sample with the GTK thread: `apply_main_input_shape`
@@ -617,52 +592,30 @@ fn mouse_sample(
         .pointer
         .record_sample(sample.css_x, sample.css_y);
     let (x, y) = (sample.position.x, sample.position.y);
-    let member_id = state
-        .state
-        .member_resolver
-        .lock()
-        .ok()
-        .and_then(|resolver| resolver.as_ref().and_then(|resolve| resolve(x, y)));
-    sample.position.member_id = member_id;
+    sample.position.member_id = snapshot.member_at_payload(x, y);
     Some((sample.position, sample.global_css_x, sample.global_css_y))
-}
-
-fn over_auxiliary(app: &AppHandle, css_x: f64, css_y: f64) -> bool {
-    let state = app.state::<InputMonitor>();
-    state
-        .state
-        .auxiliary_hit_test
-        .lock()
-        .ok()
-        .and_then(|hit| hit.as_ref().map(|f| f(css_x, css_y)))
-        .unwrap_or(false)
-}
-
-/// The dock drag and native click forwarding temporarily make the whole window
-/// interactive (`swallow`), so live coordinates are valid even when the pointer
-/// is outside the normal hit regions.
-fn pointer_swallow_active(app: &AppHandle) -> bool {
-    app.try_state::<crate::windows::WindowState>()
-        .map(|state| state.swallow_active())
-        .unwrap_or(false)
 }
 
 /// The synthetic out-of-region position used when the pointer is outside the
 /// shaped input region. Derived from the live window origin/scale so it stays
 /// outside every hit region even on monitors with negative coordinates.
-pub(crate) fn pointer_leave_payload(app: &AppHandle) -> MousePosition {
-    let (origin_x, origin_y, scale) = app
-        .try_state::<crate::windows::WindowState>()
-        .and_then(|state| state.main_geometry())
+fn pointer_leave_payload(snapshot: &InteractionSnapshot) -> MousePosition {
+    let (origin_x, origin_y, scale) = snapshot
+        .main_geometry()
         .map(|geometry| (geometry.origin_x, geometry.origin_y, geometry.tauri_scale))
         .unwrap_or((0.0, 0.0, 1.0));
     pointer_leave_position(origin_x, origin_y, scale)
 }
 
-fn update_reenter_proof(state: &MonitorState, app: &AppHandle, css_x: f64, css_y: f64) -> bool {
-    state.pointer.update_reenter_proof(css_x, css_y, |x, y| {
-        crate::windows::main_shape_covers(app, x, y)
-    })
+fn update_reenter_proof(
+    state: &MonitorState,
+    snapshot: &InteractionSnapshot,
+    css_x: f64,
+    css_y: f64,
+) -> bool {
+    state
+        .pointer
+        .update_reenter_proof(css_x, css_y, |x, y| snapshot.main_shape_covers(x, y))
 }
 
 /// The official frontend keeps the shortcut table in the native layer. The same
@@ -694,19 +647,30 @@ struct MouseSample {
     css_x: f64,
     css_y: f64,
     auxiliary: bool,
+    interaction: Arc<InteractionSnapshot>,
 }
 
-fn sample_mouse_event(
+fn sample_mouse_event_with(
     app: &AppHandle,
+    interaction: Arc<InteractionSnapshot>,
     pointer: Option<&crate::pointer::PointerReader>,
 ) -> Option<MouseSample> {
-    let (position, css_x, css_y) = mouse_sample(app, pointer)?;
+    let (position, css_x, css_y) = mouse_sample(app, &interaction, pointer)?;
     Some(MouseSample {
         position,
         css_x,
         css_y,
-        auxiliary: over_auxiliary(app, css_x, css_y),
+        auxiliary: interaction.auxiliary_contains(css_x, css_y),
+        interaction,
     })
+}
+
+fn sample_mouse_event(
+    app: &AppHandle,
+    interaction: &InteractionReader,
+    pointer: Option<&crate::pointer::PointerReader>,
+) -> Option<MouseSample> {
+    sample_mouse_event_with(app, interaction.snapshot(), pointer)
 }
 
 fn emit_mouse_event(
@@ -718,13 +682,17 @@ fn emit_mouse_event(
 ) {
     let monitor = app.state::<InputMonitor>();
     let inside = monitor.pointer_inside();
-    let swallow = pointer_swallow_active(app);
+    let swallow = sample.interaction.swallow_active();
     let ui_target = button_targets_ui(inside, swallow);
-    let message = format!(
+    crate::logging::debug_log!(
+        app,
         "[MOUSE] {button} {action} payload=({:.0},{:.0}) css=({:.0},{:.0}) aux={} target={main_target} inside={inside} ui={ui_target}",
-        sample.position.x, sample.position.y, sample.css_x, sample.css_y, sample.auxiliary
+        sample.position.x,
+        sample.position.y,
+        sample.css_x,
+        sample.css_y,
+        sample.auxiliary
     );
-    let _ = crate::system::write_message(app, "info", &message);
     if !main_target {
         return;
     }
@@ -735,7 +703,7 @@ fn emit_mouse_event(
     let move_position = if ui_target {
         sample.position
     } else {
-        pointer_leave_payload(app)
+        pointer_leave_payload(&sample.interaction)
     };
     let payload = MouseButton {
         button,
@@ -750,31 +718,34 @@ fn emit_mouse_event(
 }
 
 fn handle_mouse_button_event(
-    app: &AppHandle,
+    context: &EventContext<'_>,
     router: &mut InputRouter,
     device_id: DeviceId,
     code: u16,
     value: i32,
-    pointer: Option<&crate::pointer::PointerReader>,
 ) {
     match router.mouse_button_event(device_id, code, value) {
         MouseButtonChange::Press { button } => {
-            let Some(sample) = sample_mouse_event(app, pointer) else {
+            let Some(sample) =
+                sample_mouse_event(context.app, context.interaction, context.pointer)
+            else {
                 router.cancel_mouse_press(device_id, code);
                 return;
             };
             let main_target = !sample.auxiliary;
             router.commit_mouse_press(button, main_target);
-            emit_mouse_event(app, &sample, button, "press", main_target);
+            emit_mouse_event(context.app, &sample, button, "press", main_target);
         }
         MouseButtonChange::Release {
             button,
             main_target,
         } => {
-            let Some(sample) = sample_mouse_event(app, pointer) else {
+            let Some(sample) =
+                sample_mouse_event(context.app, context.interaction, context.pointer)
+            else {
                 return;
             };
-            emit_mouse_event(app, &sample, button, "release", main_target);
+            emit_mouse_event(context.app, &sample, button, "release", main_target);
         }
         MouseButtonChange::Ignored => {}
     }
@@ -820,14 +791,19 @@ struct DeviceFrameEvent {
     event: RawEvent,
 }
 
+struct EventContext<'a> {
+    app: &'a AppHandle,
+    interaction: &'a InteractionReader,
+    pointer: Option<&'a crate::pointer::PointerReader>,
+    layout: Option<&'a crate::layout::KeyLayout>,
+    shortcuts: &'a crate::shortcuts::Shortcuts,
+}
+
 fn apply_frame_event(
-    app: &AppHandle,
     state: &MonitorState,
     router: &mut InputRouter,
     frame: DeviceFrameEvent,
-    pointer: Option<&crate::pointer::PointerReader>,
-    layout: Option<&crate::layout::KeyLayout>,
-    shortcuts: &crate::shortcuts::Shortcuts,
+    context: &EventContext<'_>,
 ) {
     let DeviceFrameEvent { device_id, event } = frame;
     if is_pointer_motion(event) {
@@ -841,15 +817,21 @@ fn apply_frame_event(
         EV_ABS => {
             let presses = router.abs_event(device_id, event.code, event.value);
             for _ in 0..presses {
-                let _ = app.emit("gamepad-button-press", ());
+                let _ = context.app.emit("gamepad-button-press", ());
             }
         }
         EV_KEY => {
             if is_mouse_button(event.code) {
-                handle_mouse_button_event(app, router, device_id, event.code, event.value, pointer);
+                handle_mouse_button_event(context, router, device_id, event.code, event.value);
             } else {
                 let effect = router.key_event(device_id, event.code, event.value);
-                apply_key_effect(app, router, layout, shortcuts, effect);
+                apply_key_effect(
+                    context.app,
+                    router,
+                    context.layout,
+                    context.shortcuts,
+                    effect,
+                );
             }
         }
         _ => {}
@@ -864,14 +846,7 @@ fn apply_frame_event(
 /// into synthetic presses, so a key held before monitoring began or data
 /// corrupted during the drop cannot cause a spurious click. Gamepad hat and
 /// trigger axes use `EVIOCGABS` to clear stale state without emitting presses.
-fn resync_device_state(
-    app: &AppHandle,
-    router: &mut InputRouter,
-    device: &Device,
-    pointer: Option<&crate::pointer::PointerReader>,
-    layout: Option<&crate::layout::KeyLayout>,
-    shortcuts: &crate::shortcuts::Shortcuts,
-) {
+fn resync_device_state(context: &EventContext<'_>, router: &mut InputRouter, device: &Device) {
     if let Some(bitmap) = read_key_bitmap(&device.file) {
         let releases = router.resync_releases(device.id, &bitmap);
         for code in releases {
@@ -881,13 +856,21 @@ fn resync_device_state(
                     main_target,
                 } = router.mouse_button_event(device.id, code, 0)
                 {
-                    if let Some(sample) = sample_mouse_event(app, pointer) {
-                        emit_mouse_event(app, &sample, button, "release", main_target);
+                    if let Some(sample) =
+                        sample_mouse_event(context.app, context.interaction, context.pointer)
+                    {
+                        emit_mouse_event(context.app, &sample, button, "release", main_target);
                     }
                 }
             } else {
                 let effect = router.key_event(device.id, code, 0);
-                apply_key_effect(app, router, layout, shortcuts, effect);
+                apply_key_effect(
+                    context.app,
+                    router,
+                    context.layout,
+                    context.shortcuts,
+                    effect,
+                );
             }
         }
     }
@@ -904,36 +887,47 @@ fn resync_device_state(
     router.resync_abs(device.id, snapshot);
 }
 
-fn emit_device_removal(
-    app: &AppHandle,
-    removal: DeviceRemoval,
-    pointer: Option<&crate::pointer::PointerReader>,
-    layout: Option<&crate::layout::KeyLayout>,
-) {
+fn emit_device_removal(context: &EventContext<'_>, removal: DeviceRemoval) {
     let DeviceRemoval {
         released_keys,
         released_mouse_buttons,
         released_gamepad_buttons: _,
     } = removal;
     for code in released_keys {
-        let _ = app.emit("key-release", key_label_for(layout, code));
+        let _ = context
+            .app
+            .emit("key-release", key_label_for(context.layout, code));
     }
     for (button, main_target) in released_mouse_buttons {
-        if let Some(sample) = sample_mouse_event(app, pointer) {
-            emit_mouse_event(app, &sample, button, "release", main_target);
+        if let Some(sample) = sample_mouse_event(context.app, context.interaction, context.pointer)
+        {
+            emit_mouse_event(context.app, &sample, button, "release", main_target);
         }
     }
 }
 
-fn run_monitor(
+struct MonitorLaunch {
     app: AppHandle,
     state: Arc<MonitorState>,
     stop: Arc<AtomicBool>,
     exited: Arc<AtomicBool>,
     previous_exited: Option<Arc<AtomicBool>>,
+    interaction: InteractionReader,
     shortcuts: crate::shortcuts::Shortcuts,
     ready: mpsc::SyncSender<Result<(), String>>,
-) {
+}
+
+fn run_monitor(launch: MonitorLaunch) {
+    let MonitorLaunch {
+        app,
+        state,
+        stop,
+        exited,
+        previous_exited,
+        interaction,
+        shortcuts,
+        ready,
+    } = launch;
     let _exit = WorkerExit(exited);
     if let Some(previous) = previous_exited {
         // Let a retiring worker drain its last event batch before this one
@@ -960,6 +954,13 @@ fn run_monitor(
         return;
     }
     let _ = ready.send(Ok(()));
+    let context = EventContext {
+        app: &app,
+        interaction: &interaction,
+        pointer: pointer.as_ref(),
+        layout: layout.as_ref(),
+        shortcuts: &shortcuts,
+    };
 
     let mut last_scan = Instant::now();
     let mut last_position: Option<(f64, f64)> = None;
@@ -1015,28 +1016,18 @@ fn run_monitor(
                             let frame = devices[index].frame.take_frame();
                             for frame_event in frame {
                                 apply_frame_event(
-                                    &app,
                                     &state,
                                     &mut router,
                                     DeviceFrameEvent {
                                         device_id,
                                         event: frame_event,
                                     },
-                                    pointer.as_ref(),
-                                    layout.as_ref(),
-                                    &shortcuts,
+                                    &context,
                                 );
                             }
                         }
                         FrameStep::Resync => {
-                            resync_device_state(
-                                &app,
-                                &mut router,
-                                &devices[index],
-                                pointer.as_ref(),
-                                layout.as_ref(),
-                                &shortcuts,
-                            );
+                            resync_device_state(&context, &mut router, &devices[index]);
                         }
                     }
                 }
@@ -1046,7 +1037,7 @@ fn run_monitor(
                     let device = devices.remove(index);
                     known.remove(&device.path);
                     let removal = router.remove_device(device.id);
-                    emit_device_removal(&app, removal, pointer.as_ref(), layout.as_ref());
+                    emit_device_removal(&context, removal);
                 }
             }
         }
@@ -1054,7 +1045,8 @@ fn run_monitor(
         if state.pointer.take_resync() && state.pointer.inside() {
             last_position = None;
         }
-        if !state.pointer.inside() && !pointer_swallow_active(&app) {
+        let snapshot = interaction.snapshot();
+        if !state.pointer.inside() && !snapshot.swallow_active() {
             // Outside the shaped input region XWayland reports the frozen
             // last-inside coordinate while the pointer travels over native
             // Wayland surfaces, and stays live while it is over other X
@@ -1070,10 +1062,15 @@ fn run_monitor(
             // proves a re-entry.
             if last_move_emit.elapsed() >= Duration::from_millis(33) {
                 last_move_emit = Instant::now();
-                if let Some((_position, css_x, css_y)) = mouse_sample(&app, pointer.as_ref()) {
-                    if over_auxiliary(&app, css_x, css_y) {
+                if let Some(sample) = sample_mouse_event_with(&app, snapshot, pointer.as_ref()) {
+                    if sample.auxiliary {
                         last_position = None;
-                    } else if update_reenter_proof(&state, &app, css_x, css_y) {
+                    } else if update_reenter_proof(
+                        &state,
+                        &sample.interaction,
+                        sample.css_x,
+                        sample.css_y,
+                    ) {
                         // No motion since the leave, the sample is the true
                         // position, it lands on the current shape, and the
                         // shape went through an uncovered moment since the
@@ -1082,17 +1079,17 @@ fn run_monitor(
                         // sample out) because KWin will not.
                         state.pointer.mark_entered();
                         last_position = None;
-                        let _ = crate::system::write_message(
+                        crate::logging::debug_log!(
                             &app,
-                            "info",
-                            "[POINTER] re-entered hit region without motion",
+                            "[POINTER] re-entered hit region without motion"
                         );
                     }
                 }
             }
         } else if last_move_emit.elapsed() >= Duration::from_millis(33) {
-            if let Some((position, css_x, css_y)) = mouse_sample(&app, pointer.as_ref()) {
-                if !over_auxiliary(&app, css_x, css_y) {
+            if let Some(sample) = sample_mouse_event_with(&app, snapshot, pointer.as_ref()) {
+                if !sample.auxiliary {
+                    let position = sample.position;
                     let changed = last_position
                         .map(|(x, y)| {
                             (x - position.x).abs() > 0.01 || (y - position.y).abs() > 0.01
@@ -1316,8 +1313,6 @@ mod tests {
             pointer: PointerHover::new(),
             pointer_emit_lock: Mutex::new(()),
             error: Mutex::new(Some("input_monitor_not_running".into())),
-            member_resolver: Mutex::new(None),
-            auxiliary_hit_test: Mutex::new(None),
         };
         let status = state.status();
         assert!(status.granted);

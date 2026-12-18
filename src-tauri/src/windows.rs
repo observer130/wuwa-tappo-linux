@@ -101,17 +101,6 @@ impl WindowState {
         self.interaction.snapshot()
     }
 
-    /// Geometry snapshot published by the main thread for the input worker.
-    pub(crate) fn main_geometry(&self) -> Option<MainGeometry> {
-        self.interaction.snapshot().main_geometry()
-    }
-
-    /// Last pointer position sampled on the main thread; the input worker's
-    /// fallback when its X11 pointer query is unavailable.
-    pub(crate) fn main_cursor_position(&self) -> Option<(f64, f64)> {
-        self.interaction.snapshot().cursor_position()
-    }
-
     fn publish_main_geometry(&self, geometry: MainGeometry) -> Result<(), String> {
         self.interaction.publish_main_geometry(geometry);
         Ok(())
@@ -1585,13 +1574,6 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
     if cfg!(debug_assertions) && std::env::args().any(|arg| arg == "--inspect") {
         w.open_devtools();
     }
-    let interaction = app.state::<WindowState>().interaction_reader();
-    let member_reader = interaction.clone();
-    app.state::<crate::input::InputMonitor>()
-        .set_member_resolver(move |x, y| member_reader.snapshot().member_at_payload(x, y))?;
-    let auxiliary_reader = interaction;
-    app.state::<crate::input::InputMonitor>()
-        .set_auxiliary_hit_test(move |x, y| auxiliary_reader.snapshot().auxiliary_contains(x, y))?;
     // Cursor maintenance: WebKitGTK re-asserts its DOM-derived cursor on state
     // changes and the frontend never re-sends an unchanged kind (its `er`
     // latch), so the commanded cursor is re-applied on every tick while the
@@ -1796,8 +1778,8 @@ mod tests {
     #[test]
     fn published_main_geometry_feeds_worker_coordinates() {
         let state = WindowState::default();
-        assert!(state.main_geometry().is_none());
-        assert!(state.main_cursor_position().is_none());
+        assert!(state.interaction_snapshot().main_geometry().is_none());
+        assert!(state.interaction_snapshot().cursor_position().is_none());
         state
             .publish_main_geometry(MainGeometry {
                 origin_x: -3840.0,
@@ -1807,7 +1789,10 @@ mod tests {
                 available: true,
             })
             .unwrap();
-        let geometry = state.main_geometry().expect("valid snapshot");
+        let geometry = state
+            .interaction_snapshot()
+            .main_geometry()
+            .expect("valid snapshot");
         assert_eq!(geometry.dpr, 1.5);
         let payload = (
             geometry.origin_x + 200.0 * geometry.tauri_scale,
@@ -1817,14 +1802,17 @@ mod tests {
         assert!((css.0 - 200.0).abs() < 1e-9);
         assert!((css.1 - 180.0).abs() < 1e-9);
         assert!(state.publish_webview_scale(2.0));
-        let geometry = state.main_geometry().unwrap();
+        let geometry = state.interaction_snapshot().main_geometry().unwrap();
         assert_eq!(geometry.dpr, 2.0);
         assert_eq!(geometry.origin_x, -3840.0);
 
         state.publish_main_cursor(Some((123.0, 456.0)));
-        assert_eq!(state.main_cursor_position(), Some((123.0, 456.0)));
+        assert_eq!(
+            state.interaction_snapshot().cursor_position(),
+            Some((123.0, 456.0))
+        );
         state.publish_main_cursor(None);
-        assert!(state.main_cursor_position().is_none());
+        assert!(state.interaction_snapshot().cursor_position().is_none());
 
         state
             .publish_main_geometry(MainGeometry {
@@ -1833,7 +1821,7 @@ mod tests {
                 ..MainGeometry::default()
             })
             .unwrap();
-        assert!(state.main_geometry().is_none());
+        assert!(state.interaction_snapshot().main_geometry().is_none());
         state
             .publish_main_geometry(MainGeometry {
                 available: true,
@@ -1842,7 +1830,7 @@ mod tests {
                 ..MainGeometry::default()
             })
             .unwrap();
-        assert!(state.main_geometry().is_some());
+        assert!(state.interaction_snapshot().main_geometry().is_some());
         state
             .publish_main_geometry(MainGeometry {
                 available: false,
@@ -1851,6 +1839,6 @@ mod tests {
                 ..MainGeometry::default()
             })
             .unwrap();
-        assert!(state.main_geometry().is_none());
+        assert!(state.interaction_snapshot().main_geometry().is_none());
     }
 }
