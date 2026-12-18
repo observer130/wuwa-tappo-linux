@@ -1,6 +1,7 @@
 mod geometry;
 mod input;
 mod layout;
+mod lifecycle;
 mod menu;
 mod pointer;
 mod shape;
@@ -108,15 +109,12 @@ pub fn run() {
             return;
         }
     });
-    // Tauri's update restart spawns the replacement process just before this
-    // one exits. Release the lock first so the new process can acquire it.
-    let exit_lock = instance_lock.clone();
-
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .manage(windows::WindowState::default())
-        .manage(instance_lock.clone())
+        .manage(instance_lock)
+        .manage(lifecycle::Lifecycle::default())
         .manage(input::InputMonitor::new())
         .manage(socket::SocketState::default())
         .invoke_handler(handle)
@@ -177,11 +175,7 @@ pub fn run() {
     };
     app.run(move |app, event| {
         if let tauri::RunEvent::Exit = event {
-            socket::shutdown(app);
-            if let Err(error) = app.state::<input::InputMonitor>().stop() {
-                eprintln!("Input shutdown failed: {error}");
-            }
-            exit_lock.release();
+            lifecycle::shutdown(app);
         }
     });
 }

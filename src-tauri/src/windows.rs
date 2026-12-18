@@ -74,6 +74,7 @@ pub struct WindowState {
     login_ready: AtomicBool,
     auxiliary: RwLock<BTreeMap<String, HitRegion>>,
     main_geometry: RwLock<MainGeometry>,
+    main_cursor: RwLock<Option<(f64, f64)>>,
     hit_synced: AtomicBool,
     hit_last: Mutex<Option<(usize, usize, bool, bool)>>,
     webview_scale: RwLock<Option<f64>>,
@@ -90,6 +91,37 @@ pub struct WindowState {
 }
 
 impl WindowState {
+    /// Geometry snapshot published by the main thread for the input worker.
+    pub(crate) fn main_geometry(&self) -> Option<MainGeometry> {
+        self.main_geometry
+            .read()
+            .ok()
+            .and_then(|geometry| geometry.published())
+    }
+
+    /// Last pointer position sampled on the main thread; the input worker's
+    /// fallback when its X11 pointer query is unavailable.
+    pub(crate) fn main_cursor_position(&self) -> Option<(f64, f64)> {
+        self.main_cursor.read().ok().and_then(|cursor| *cursor)
+    }
+
+    fn publish_main_geometry(&self, geometry: MainGeometry) -> Result<(), String> {
+        *self.main_geometry.write().map_err(err)? = geometry;
+        Ok(())
+    }
+
+    fn update_main_dpr(&self, dpr: f64) {
+        if let Ok(mut geometry) = self.main_geometry.write() {
+            geometry.dpr = dpr;
+        }
+    }
+
+    fn publish_main_cursor(&self, position: Option<(f64, f64)>) {
+        if let Ok(mut cursor) = self.main_cursor.write() {
+            *cursor = position;
+        }
+    }
+
     /// Whether the frontend temporarily swallowed the whole window (dock drag
     /// or native click forwarding). Live pointer coordinates are valid then even
     /// when the pointer is outside the normal hit regions.
@@ -98,11 +130,40 @@ impl WindowState {
     }
 }
 
-#[derive(Default)]
-struct MainGeometry {
-    left: f64,
-    top: f64,
-    scale: f64,
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct MainGeometry {
+    /// Tauri logical window origin, in the units of `tauri_scale`.
+    pub(crate) origin_x: f64,
+    pub(crate) origin_y: f64,
+    pub(crate) tauri_scale: f64,
+    /// WebKit device pixel ratio reported through `report_webview_metrics`.
+    pub(crate) dpr: f64,
+    pub(crate) available: bool,
+}
+
+impl MainGeometry {
+    /// Only snapshots published with valid numbers may be consumed by the
+    /// input worker; the initial default value and failed refreshes stay hidden.
+    fn published(self) -> Option<Self> {
+        (self.available
+            && self.origin_x.is_finite()
+            && self.origin_y.is_finite()
+            && self.tauri_scale.is_finite()
+            && self.tauri_scale > 0.0
+            && self.dpr.is_finite()
+            && self.dpr > 0.0)
+            .then_some(self)
+    }
+
+    /// Convert a payload position in Tauri logical units to the CSS position
+    /// used by the frontend hit regions.
+    pub(crate) fn payload_to_css(self, x: f64, y: f64) -> (f64, f64) {
+        let scale = self.tauri_scale.max(f64::EPSILON);
+        (
+            x / scale - self.origin_x / scale,
+            y / scale - self.origin_y / scale,
+        )
+    }
 }
 
 #[derive(Default)]
@@ -199,6 +260,8 @@ fn main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
 /// Tauri/tao reports the X11 monitor scale (often 1.0), while GTK may apply a
 /// fractional XSettings scale such as 1.5. Hit regions arrive in CSS pixels, so
 /// every pointer comparison has to use the value reported by the webview.
+/// The fallback reads a Tauri window getter and must stay on the main thread;
+/// the input worker consumes the published `MainGeometry` snapshot instead.
 pub fn webview_scale(app: &AppHandle) -> f64 {
     let reported = app
         .try_state::<WindowState>()
@@ -257,17 +320,19 @@ fn refresh_geometry(app: &AppHandle, label: &str) -> Result<(), String> {
     let scale = window.scale_factor().map_err(err)?;
     let pos = window.inner_position().map_err(err)?;
     let state = app.state::<WindowState>();
+    // Auxiliary hit tests compare against the CSS space the frontend uses.
+    let dpr = webview_scale(app);
     if label == "main" {
-        *state.main_geometry.write().map_err(err)? = MainGeometry {
-            left: pos.x as f64 / scale,
-            top: pos.y as f64 / scale,
-            scale,
-        };
+        state.publish_main_geometry(MainGeometry {
+            origin_x: pos.x as f64,
+            origin_y: pos.y as f64,
+            tauri_scale: scale,
+            dpr,
+            available: true,
+        })?;
     } else if label != "toast" {
         let pos = window.outer_position().map_err(err)?;
         let size = window.outer_size().map_err(err)?;
-        // Auxiliary hit tests compare against the CSS space the frontend uses.
-        let dpr = webview_scale(app);
         state.auxiliary.write().map_err(err)?.insert(
             label.to_string(),
             HitRegion {
@@ -280,6 +345,19 @@ fn refresh_geometry(app: &AppHandle, label: &str) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// Sample the GDK pointer position on the main thread so the input worker's
+/// fallback never dispatches a Tauri window getter from its own thread.
+fn refresh_main_cursor(app: &AppHandle) {
+    let Some(state) = app.try_state::<WindowState>() else {
+        return;
+    };
+    let position = app
+        .get_webview_window("main")
+        .and_then(|window| window.cursor_position().ok())
+        .map(|position| (position.x, position.y));
+    state.publish_main_cursor(position);
 }
 
 fn apply_main_input_shape(app: &AppHandle) -> Result<(), String> {
@@ -749,19 +827,7 @@ fn build_window(
                     if crate::menu::hide_main_to_tray(&app) {
                         return;
                     }
-                    // Tearing down WebKit synchronously from a GTK window
-                    // event deadlocks or aborts. Hide first, then terminate
-                    // from a separate thread after the event handler returns.
-                    // Tauri's graceful exit still runs GTK teardown in this
-                    // state, so use the process exit path that leaves no
-                    // lingering lock or webview child.
-                    if let Some(w) = app.get_webview_window("main") {
-                        let _ = w.hide();
-                    }
-                    std::thread::spawn(|| {
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                        std::process::exit(0);
-                    });
+                    crate::lifecycle::request_exit(&app);
                     return;
                 }
                 if let Ok(mut windows) = app.state::<WindowState>().auxiliary.write() {
@@ -1449,6 +1515,7 @@ pub fn dispatch(
                 changed
             };
             if changed {
+                state.update_main_dpr(scale);
                 let message =
                     format!("[WEBVIEW] devicePixelRatio={scale} inner={width:.0}x{height:.0}");
                 let _ = crate::system::write_message(app, "info", &message);
@@ -1509,21 +1576,21 @@ pub fn dispatch(
                 number(args, "y")?,
             )
         }
-        "exit_app" => terminate_process(app),
+        "exit_app" => crate::lifecycle::request_exit(app),
         // The maintenance notice covers the whole app. Its exit button has no
         // in-app destination, so it closes the process like the original client.
-        "exit_maintenance_app" => terminate_process(app),
+        "exit_maintenance_app" => crate::lifecycle::request_exit(app),
         "reset_local_data" => return reset_local_data(app, args),
         // The patched relaunch() calls this instead of the process plugin,
         // whose main-thread restart tears down WebKitGTK before the next
         // process can start.
-        "restart_app" => restart_process(app),
+        "restart_app" => crate::lifecycle::request_restart(app)?,
         _ => return Err(format!("Unsupported native command {command} from {label}")),
     }
     Ok(Value::Null)
 }
 
-fn hide_windows(app: &AppHandle) {
+pub(crate) fn hide_windows(app: &AppHandle) {
     for label in [
         "main",
         "panel",
@@ -1537,43 +1604,6 @@ fn hide_windows(app: &AppHandle) {
             let _ = window.hide();
         }
     }
-}
-
-/// Terminate without Tauri's graceful teardown.
-///
-/// Destroying WebKitGTK webviews synchronously from the event loop can deadlock
-/// on this stack (the close path hits the same problem), so hide the UI and let
-/// a separate thread end the process after the current event handler returns.
-fn terminate_process(app: &AppHandle) {
-    hide_windows(app);
-    std::thread::spawn(|| {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        std::process::exit(0);
-    });
-}
-
-fn restart_process(app: &AppHandle) {
-    // Release the single-instance lock first: the replacement process starts
-    // right away and would otherwise exit because the old process still owns
-    // the lock.
-    if let Some(lock) = app.try_state::<crate::single_instance::SharedLock>() {
-        lock.release();
-    }
-    let executable = std::env::current_exe();
-    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    hide_windows(app);
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        match executable {
-            Ok(executable) => {
-                if let Err(error) = std::process::Command::new(executable).args(args).spawn() {
-                    eprintln!("Could not restart Wuwa Tappo Linux: {error}");
-                }
-            }
-            Err(error) => eprintln!("Could not resolve the application path: {error}"),
-        }
-        std::process::exit(0);
-    });
 }
 
 /// Clear the local counters, shortcuts and WebView storage, then restart.
@@ -1634,7 +1664,8 @@ fn reset_local_data(app: &AppHandle, args: &Value) -> Result<Value, String> {
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(800));
-        restart_process(&handle);
+        // request_restart logs a spawn failure and leaves this process running.
+        let _ = crate::lifecycle::request_restart(&handle);
     });
     Ok(Value::Null)
 }
@@ -1652,6 +1683,7 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
     fullscreen_shell(app)?;
     refresh_geometry(app, "main")?;
     w.show().map_err(err)?;
+    refresh_main_cursor(app);
     std::thread::sleep(std::time::Duration::from_millis(50));
     if let Err(error) = apply_main_input_shape(app) {
         eprintln!("Initial input shape failed: {error}");
@@ -1666,11 +1698,8 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
     app.state::<crate::input::InputMonitor>()
         .set_member_resolver(move |x, y| {
             let state = app_for_input.state::<WindowState>();
-            let geometry = state.main_geometry.read().ok()?;
-            let (x, y) = (
-                x / geometry.scale - geometry.left,
-                y / geometry.scale - geometry.top,
-            );
+            let geometry = state.main_geometry()?;
+            let (x, y) = geometry.payload_to_css(x, y);
             let hit = state.hit.read().ok()?;
             hit.input_regions
                 .iter()
@@ -1698,6 +1727,7 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
         // itself is re-applied on every tick.
         let tick = std::sync::Arc::new(AtomicUsize::new(0));
         gtk::glib::timeout_add_local(std::time::Duration::from_millis(33), move || {
+            refresh_main_cursor(&handle);
             reassert_main_cursor(&handle);
             if tick.fetch_add(1, Ordering::Relaxed) % 30 == 0 {
                 resync_stylesheet_cursor(&handle);
@@ -1888,5 +1918,66 @@ mod tests {
         assert!(!hit.force_ignore);
         assert!(hit.monitor_ignore);
         assert!(hit.chest_only_input);
+    }
+
+    #[test]
+    fn published_main_geometry_feeds_worker_coordinates() {
+        let state = WindowState::default();
+        assert!(state.main_geometry().is_none());
+        assert!(state.main_cursor_position().is_none());
+        state
+            .publish_main_geometry(MainGeometry {
+                origin_x: -3840.0,
+                origin_y: 75.0,
+                tauri_scale: 1.25,
+                dpr: 1.5,
+                available: true,
+            })
+            .unwrap();
+        let geometry = state.main_geometry().expect("valid snapshot");
+        assert_eq!(geometry.dpr, 1.5);
+        let payload = (
+            geometry.origin_x + 200.0 * geometry.tauri_scale,
+            geometry.origin_y + 180.0 * geometry.tauri_scale,
+        );
+        let css = geometry.payload_to_css(payload.0, payload.1);
+        assert!((css.0 - 200.0).abs() < 1e-9);
+        assert!((css.1 - 180.0).abs() < 1e-9);
+        state.update_main_dpr(2.0);
+        let geometry = state.main_geometry().unwrap();
+        assert_eq!(geometry.dpr, 2.0);
+        assert_eq!(geometry.origin_x, -3840.0);
+
+        state.publish_main_cursor(Some((123.0, 456.0)));
+        assert_eq!(state.main_cursor_position(), Some((123.0, 456.0)));
+        state.publish_main_cursor(None);
+        assert!(state.main_cursor_position().is_none());
+
+        state
+            .publish_main_geometry(MainGeometry {
+                available: true,
+                origin_x: f64::NAN,
+                ..MainGeometry::default()
+            })
+            .unwrap();
+        assert!(state.main_geometry().is_none());
+        state
+            .publish_main_geometry(MainGeometry {
+                available: true,
+                tauri_scale: 1.0,
+                dpr: 1.0,
+                ..MainGeometry::default()
+            })
+            .unwrap();
+        assert!(state.main_geometry().is_some());
+        state
+            .publish_main_geometry(MainGeometry {
+                available: false,
+                tauri_scale: 1.0,
+                dpr: 1.0,
+                ..MainGeometry::default()
+            })
+            .unwrap();
+        assert!(state.main_geometry().is_none());
     }
 }
