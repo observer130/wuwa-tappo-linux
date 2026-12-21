@@ -9,12 +9,13 @@ import test from 'node:test';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const script = path.join(root, 'scripts', 'package-linux.sh');
-const version = '0.0.0-fixture';
+const version = '0.0.0-1';
 const arch = spawnSync('uname', ['-m'], { encoding: 'utf8' }).stdout.trim();
-const name = `wuwa-tappo-linux-${version}-${arch}`;
+const name = `wuwa-tappo-linux-cn-${version}-${arch}`;
+const globalName = `wuwa-tappo-linux-global-${version}-${arch}`;
 
-async function makeFixture({ release, bin, frontend = 'ready', region = 'cn' } = {}) {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'wuwa-package-'));
+async function makeFixture({ release, bin, frontend = 'ready', region = 'cn', base } = {}) {
+  const directory = base ?? await mkdtemp(path.join(os.tmpdir(), 'wuwa-package-'));
   const write = async (relative, content, mode) => {
     const file = path.join(directory, relative);
     await mkdir(path.dirname(file), { recursive: true });
@@ -37,7 +38,7 @@ async function makeFixture({ release, bin, frontend = 'ready', region = 'cn' } =
     sourceApplication: { region: lock.region, version: lock.version, assetSha256: 'a'.repeat(64), entryModule: 'index-fixture.js' },
     runtimeConstants: { clickCacheEnvironment: config.environment },
   }));
-  for (const file of ['LICENSE', 'README.md', 'docs/building.md']) await write(file, 'fixture docs');
+  for (const file of ['LICENSE', 'README.md', 'README.zh-CN.md', 'docs/architecture.md', 'docs/troubleshooting.md', 'docs/building.md']) await write(file, 'fixture docs');
   for (const icon of config.overlay.bundle.icon) await write(path.join('src-tauri', icon), 'fixture icon\n');
   if (frontend === 'ready' || frontend === 'missing-entry') {
     await write(output + '/index.html', '<script type="module" src="./assets/index-fixture.js"></script>');
@@ -73,6 +74,7 @@ test('packages the fresh Cargo release binary instead of a stale bin copy', asyn
 
     const dist = path.join(fixture, 'dist');
     const tarball = path.join(dist, `${name}.tar.gz`);
+    assert.deepEqual((await readdir(dist)).sort(), [`${name}.tar.gz`, `${name}.tar.gz.sha256`]);
     const digest = createHash('sha256').update(await readFile(tarball)).digest('hex');
     assert.equal(await readFile(`${tarball}.sha256`, 'utf8'), `${digest}  ${name}.tar.gz\n`);
     assert.match(result.stdout, new RegExp(`已生成 dist/${name}\\.tar\\.gz`));
@@ -85,7 +87,7 @@ test('packages the fresh Cargo release binary instead of a stale bin copy', asyn
 
     const packageRoot = path.join(extracted, name);
     assert.deepEqual((await readdir(packageRoot)).sort(), [
-      'LICENSE', 'README.md', 'assets', 'bin', 'docs', 'install.sh', 'run.sh', 'upstream-cn.json',
+      'LICENSE', 'README.md', 'README.zh-CN.md', 'assets', 'bin', 'docs', 'install.sh', 'run.sh', 'upstream-cn.json',
     ]);
     const packaged = await readFile(path.join(packageRoot, 'bin/wuwatappo-linux'), 'utf8');
     assert.match(packaged, /fresh-release-build/);
@@ -158,7 +160,6 @@ test('GLOBAL package carries only its own lock, executable and pinned launchers'
   t.after(() => rm(fixture, { recursive: true, force: true }));
   const result = pack(fixture, '--region', 'global');
   assert.equal(result.status, 0, result.stderr);
-  const globalName = name.replace('linux-', 'linux-global-');
   const unpack = spawnSync('tar', ['-xzf', `dist/${globalName}.tar.gz`], { cwd: fixture });
   assert.equal(unpack.status, 0);
   const dir = path.join(fixture, globalName);
@@ -179,4 +180,42 @@ test('packaging rejects swapped binaries and modified staging', async t => {
   assert.match(pack(cn).stderr, /二进制身份/);
   await writeFile(path.join(global, 'build/global/frontend/assets/extra.css'), 'body{}');
   assert.match(pack(global, '--region', 'global').stderr, /构建身份/);
+});
+
+test('paired packaging isolates attempts and rejects stale versions or a failed second package', async t => {
+  const dir = await makeFixture({ release: 'cn' });
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await makeFixture({ base: dir, release: 'global', region: 'global' });
+  const write = (file, data) => writeFile(path.join(dir, file), data);
+  await write('package-lock.json', JSON.stringify({ version, packages: { '': { version } } }));
+  await write('src-tauri/tauri.conf.json', JSON.stringify({ version }));
+  const manifest = `name = "wuwatappo-linux"\nversion = "${version}"\n`;
+  await write('src-tauri/Cargo.toml', '[package]\n' + manifest);
+  await write('src-tauri/Cargo.lock', '[[package]]\n' + manifest);
+  await write('docs/private.txt', 'must stay local');
+  await write('docs/GLOBAL_PORT.md', 'maintainer notes');
+  const dist = path.join(dir, 'dist');
+  await mkdir(dist);
+  await write(`dist/${name}.tar.gz`, 'previous release');
+  const result = pack(dir, '--both');
+  assert.equal(result.status, 0, result.stderr);
+  const pair = (await readdir(dist)).find(file => file.startsWith('v' + version + '-'));
+  const output = path.join(dist, pair);
+  const archives = [name, globalName].map(n => n + '.tar.gz');
+  assert.deepEqual((await readdir(output)).sort(), archives.flatMap(a => [a, a + '.sha256']).sort());
+  for (const archive of archives) {
+    assert.equal(spawnSync('sha256sum', ['-c', archive + '.sha256'], { cwd: output }).status, 0);
+    const listing = spawnSync('tar', ['-tzf', archive], { cwd: output, encoding: 'utf8' });
+    assert.equal(listing.status, 0);
+    assert.match(listing.stdout, /README\.zh-CN\.md/);
+    assert.doesNotMatch(listing.stdout, /private\.txt|GLOBAL_PORT/);
+  }
+  const before = await readdir(dist);
+  await write('src-tauri/tauri.conf.json', JSON.stringify({ version: '0.0.0-2' }));
+  assert.match(pack(dir, '--both').stderr, /same Linux version/);
+  await write('src-tauri/tauri.conf.json', JSON.stringify({ version }));
+  await write('src-tauri/target/global/release/wuwatappo-global-linux', 'stale');
+  assert.match(pack(dir, '--both').stderr, /二进制身份/);
+  assert.deepEqual(await readdir(dist), before);
+  assert.equal(await readFile(path.join(dist, name + '.tar.gz'), 'utf8'), 'previous release');
 });
