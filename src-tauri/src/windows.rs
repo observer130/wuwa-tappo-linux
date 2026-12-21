@@ -151,13 +151,14 @@ fn css_to_logical(app: &AppHandle) -> f64 {
 /// events).
 fn initialize(label: &str) -> Result<String, String> {
     let mut initialization = format!(
-        "{}\n{}",
+        "{}\n((globalBuild) => {{ {} }})({});",
         if cfg!(wuwa_global) {
             ""
         } else {
             include_str!("../../scripts/websocket.js")
         },
-        include_str!("../../scripts/platform.js")
+        include_str!("../../scripts/platform.js"),
+        cfg!(wuwa_global)
     );
     if label == "main" && cfg!(debug_assertions) && std::env::args().any(|arg| arg == "--self-test")
     {

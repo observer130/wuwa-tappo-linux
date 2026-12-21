@@ -59,6 +59,24 @@
       : '[webview:unhandledrejection] Non-Error rejection');
   });
 
+  function globalInputWarning(status) {
+    const messages = {
+      en: ['Input status unavailable', 'Join the input group and sign in again', 'Restart the app to resume input counting'],
+      tw: ['無法讀取輸入狀態', '請加入 input 群組並重新登入', '請重新啟動應用程式以恢復輸入計數'],
+      jp: ['入力状態を取得できません', 'input グループに参加して再ログインしてください', 'アプリを再起動して入力カウントを再開してください'],
+      kr: ['입력 상태를 확인할 수 없습니다', 'input 그룹에 가입하고 다시 로그인하세요', '입력 집계를 재개하려면 앱을 다시 시작하세요'],
+      fr: ['État des entrées indisponible', 'Rejoignez le groupe input et reconnectez-vous', 'Redémarrez l’application pour reprendre le comptage'],
+      de: ['Eingabestatus nicht verfügbar', 'Der Gruppe input beitreten und erneut anmelden', 'Zum Fortsetzen der Zählung die App neu starten'],
+      es: ['Estado de entrada no disponible', 'Únete al grupo input y vuelve a iniciar sesión', 'Reinicia la aplicación para reanudar el conteo'],
+      pt: ['Estado de entrada indisponível', 'Entre no grupo input e faça login novamente', 'Reinicie o aplicativo para retomar a contagem'],
+      th: ['ไม่พบสถานะอินพุต', 'เข้ากลุ่ม input แล้วเข้าสู่ระบบอีกครั้ง', 'เปิดแอปใหม่เพื่อนับอินพุตต่อ'],
+    };
+    let locale;
+    try { locale = localStorage.getItem('wuwatappo-locale'); } catch {}
+    const labels = Object.hasOwn(messages, locale) ? messages[locale] : messages.en;
+    return labels[status?.error === 'input_status_unavailable' ? 0 : status?.granted ? 2 : 1];
+  }
+
   const state = { nativeInput: false };
   const isMainWindow = window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label === 'main';
   if (isMainWindow) {
@@ -101,10 +119,12 @@
           warning = document.createElement('div');
           warning.id = 'wuwatappo-input-status';
           warning.setAttribute('role', 'status');
-          warning.style.cssText = 'position:fixed;z-index:2147483647;left:16px;bottom:16px;max-width:420px;padding:12px 16px;border-radius:10px;background:#fff2df;color:#59321a;font:14px/1.5 system-ui;box-shadow:0 2px 16px #0002;pointer-events:none';
+          warning.style.cssText = 'position:fixed;z-index:2147483647;left:16px;bottom:16px;max-width:min(420px,calc(100vw - 64px));overflow-wrap:anywhere;padding:12px 16px;border-radius:10px;background:#fff2df;color:#59321a;font:14px/1.5 system-ui;box-shadow:0 2px 16px #0002;pointer-events:none';
           (document.body || document.documentElement).append(warning);
         }
-        warning.textContent = status?.error === 'input_status_unavailable'
+        warning.textContent = typeof globalBuild !== 'undefined' && globalBuild
+          ? globalInputWarning(status)
+          : status?.error === 'input_status_unavailable'
           ? '无法读取键鼠监听状态。请把当前用户加入 input 组后重试。'
           : !status?.granted
             ? '键鼠计数已暂停：当前进程没有 input 组权限。请重新登录、执行 newgrp input，或使用 run.sh 启动。'

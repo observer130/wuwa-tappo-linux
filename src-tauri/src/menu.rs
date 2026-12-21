@@ -45,6 +45,25 @@ struct Labels {
 
 impl Default for Labels {
     fn default() -> Self {
+        if cfg!(wuwa_global) {
+            return Self {
+                open_bag: "Backpack".into(),
+                open_atlas: "Gallery".into(),
+                open_exchange: "Synthesis".into(),
+                open_room: "Multiplayer".into(),
+                hide_pet: "Hide Desktop Pet (F9)".into(),
+                show_pet: "Show Desktop Pet (F9)".into(),
+                tray_settings: "Settings".into(),
+                dock_settings: "Settings".into(),
+                window_size: "Desktop Pet Size".into(),
+                window_passthrough: "Disable Dragging".into(),
+                game_mode: "Game Mode".into(),
+                window_opacity: "Desktop Pet Transparency".into(),
+                restart: "Restart App".into(),
+                quit: "Exit".into(),
+                tray_tooltip: "Wuwa Tappo GLOBAL".into(),
+            };
+        }
         Self {
             open_bag: "背包".into(),
             open_atlas: "图鉴".into(),
@@ -303,7 +322,9 @@ pub fn sync(app: &AppHandle, args: &Value) -> Result<Value, String> {
     let Some(state) = app.try_state::<MenuState>() else {
         return Ok(Value::Null);
     };
+    let mut rebuild = false;
     if let Ok(mut labels) = state.labels.lock() {
+        let previous = labels.clone();
         if let Some(values) = args.get("labels").and_then(Value::as_object) {
             update_label(values, "openBag", &mut labels.open_bag);
             update_label(values, "openAtlas", &mut labels.open_atlas);
@@ -320,6 +341,8 @@ pub fn sync(app: &AppHandle, args: &Value) -> Result<Value, String> {
             update_label(values, "restart", &mut labels.restart);
             update_label(values, "quit", &mut labels.quit);
             update_label(values, "trayTooltip", &mut labels.tray_tooltip);
+            rebuild = previous.window_size != labels.window_size
+                || previous.window_opacity != labels.window_opacity;
         }
     }
     if let Ok(mut config) = state.config.lock() {
@@ -337,6 +360,21 @@ pub fn sync(app: &AppHandle, args: &Value) -> Result<Value, String> {
         }
         if let Some(value) = args.get("gameMode").and_then(Value::as_bool) {
             config.game_mode = value;
+        }
+    }
+    // GTK does not propagate Submenu::set_text to the exported D-Bus menu.
+    if rebuild {
+        let tray = state.tray.lock().map_err(|_| "tray_lock")?.clone();
+        if let Some(tray) = tray {
+            let labels = state
+                .labels
+                .lock()
+                .map_err(|_| "menu_labels_lock_poisoned")?
+                .clone();
+            let config = *state.config.lock().map_err(|_| "menu_config_lock")?;
+            let (menu, items) = build_tray_menu(app, &labels, config).map_err(|e| e.to_string())?;
+            tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
+            *state.items.lock().map_err(|_| "tray_items_lock")? = Some(items);
         }
     }
     refresh_tray(app);
