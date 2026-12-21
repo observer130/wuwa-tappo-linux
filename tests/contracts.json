@@ -5,6 +5,7 @@
     "region": "CN",
     "entryModule": "index-xsA2MGQ8.js",
     "version": "1.0.6",
+    "assetSha256": "e086bf28321dc0c9964cd5dca31ec03df99015982378e851aee7aa506a3d3d9f",
     "frontend": "Vue / Tauri 2"
   },
   "runtimeConstants": {
