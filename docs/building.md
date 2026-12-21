@@ -111,7 +111,8 @@ npm run upstream:check     # 只检查新版本，不下载
 npm run upstream:update    # 下载、校验、更新 upstream-cn.json、替换 frontend/
 npm run inventory          # 根据 frontend/assets 重新生成 tests/contracts.json
 npm run contract:check     # 校验快照与当前官方前端的契约和资源指纹一致
-npm test                   # 若出现未实现命令，backend-coverage 会失败
+npm test                   # 前端补丁与脚本检查
+cargo test --locked --manifest-path src-tauri/Cargo.toml  # 若出现未实现命令，Rust 契约测试会失败
 ```
 
 1. 根据契约差异补 Rust 命令。快捷键表由 `src-tauri/src/shortcuts.rs` 提供

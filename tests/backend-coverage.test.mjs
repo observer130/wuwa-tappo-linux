@@ -5,32 +5,34 @@ import { readdir, readFile } from 'node:fs/promises';
 const root = new URL('../', import.meta.url);
 const contract = JSON.parse(await readFile(new URL('tests/contracts.json', root), 'utf8'));
 
-test('every official runtime command has a Linux handler', async () => {
-  const modules = ['lib', 'windows', 'storage', 'input', 'system', 'socket', 'shortcuts'];
-  const implementation = (await Promise.all(
-    modules.map(name => readFile(new URL(`src-tauri/src/${name}.rs`, root), 'utf8')),
-  )).join('\n');
-  const missing = contract.commands
-    .filter(item => item.kind === 'application' && item.scopes.includes('application-runtime'))
-    .filter(item => !implementation.includes(`"${item.name}"`) && !implementation.includes(`fn ${item.name}(`))
-    .map(item => item.name);
-  assert.deepEqual(missing, []);
+// Command registration, uniqueness, and the Linux bridge allowlist are covered
+// by the Rust contract tests in src-tauri/src/ipc.rs, which read the committed
+// tests/contracts.json. The checks below keep that wiring verifiable and focus
+// the remaining assertions on native behavior.
+
+test('the Rust IPC contract test reads the committed contract', async () => {
+  const ipc = await readFile(new URL('src-tauri/src/ipc.rs', root), 'utf8');
+  assert.match(ipc, /include_str!\("\.\.\/\.\.\/tests\/contracts\.json"\)/);
+  assert.match(ipc, /fn registry_matches_official_runtime_contract\(\)/);
+  assert.match(ipc, /"application-runtime"/);
+  assert.match(ipc, /LINUX_BRIDGE_COMMANDS/);
 });
 
-test('taskbar sync and maintenance exit are handled without a native menu', async () => {
+test('taskbar skip and maintenance exit stay native without macOS-specific handling', async () => {
   const windows = await readFile(new URL('src-tauri/src/windows.rs', root), 'utf8');
-  for (const command of ['set_main_skip_taskbar', 'exit_maintenance_app', 'report_webview_metrics']) {
-    assert.ok(windows.includes(`"${command}"`), `${command} is not registered`);
-  }
   assert.match(windows, /set_skip_taskbar\(skip\)/);
+  assert.match(windows, /pub\(crate\) fn exit_maintenance_app\([\s\S]*?crate::lifecycle::request_exit\(app\)/);
   assert.doesNotMatch(windows, /\[cfg\(target_os = "macos"\)\]/);
 });
 
 test('every safe-area field in the contract is present in the native response', async () => {
   const windows = await readFile(new URL('src-tauri/src/windows.rs', root), 'utf8');
   const entry = contract.commands.find(item => item.name === 'get_main_desktop_safe_area');
+  const response = windows.match(/#\[derive\(Serialize\)\]\s*#\[serde\(rename_all = "camelCase"\)\]\s*struct DesktopSafeArea \{([\s\S]*?)\n\}/);
+  assert.ok(response, 'DesktopSafeArea response struct is missing');
   for (const field of Object.keys(entry.response.properties)) {
-    assert.ok(windows.includes(`"${field}"`), `${field} is missing from the native safe-area response`);
+    const rustField = field.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`);
+    assert.match(response[1], new RegExp(`\\b${rustField}\\s*:`), `${field} is missing from the native safe-area response`);
   }
 });
 

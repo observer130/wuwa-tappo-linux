@@ -15,7 +15,8 @@ Wuwa Tappo Linux 由两半组成：**官方静态前端**和**重建的 Linux �
 │                    │ Tauri IPC (invoke / event)              │
 │                    ▼                                         │
 │  Rust 后端（src-tauri/src）                                  │
-│   ├─ lib.rs      命令路由、插件与生命周期                     │
+│   ├─ lib.rs      插件、生命周期与 IPC 入口                    │
+│   ├─ ipc.rs      原生命令注册表、窗口范围与执行策略           │
 │   ├─ windows.rs  窗口生命周期、几何、命中区域、光标穿透         │
 │   ├─ input/      evdev 全局监听、设备状态与悬停状态机         │
 │   ├─ socket.rs   官方 WebSocket 原生代理                     │
@@ -43,14 +44,15 @@ Wuwa Tappo Linux 由两半组成：**官方静态前端**和**重建的 Linux �
 
 ## 命令路由
 
-`lib.rs::handle` 拦截两类命令：
+`src-tauri/src/ipc.rs` 的 `COMMANDS` 是原生命令的唯一注册表。条目同时声明命令名、允许调用的窗口范围、执行策略和处理入口；`ipc_commands!` 由同一份条目列表生成注册表元数据与 `tauri::generate_handler!` 列表，`lib.rs::handle` 只在该表中查找命令，因此命令名、处理实现与暴露范围不会分散维护。
 
-- `windows::COMMANDS`：窗口、命中区域、光标、更新/维护提示等，必须在主线程执行。
-- `SYSTEM_COMMANDS`：日志、诊断、自启动、版本检查等，走 `spawn_blocking`。
+- 执行策略：`MainThread` 通过 `run_on_main_thread` 访问窗口/GTK 状态；`Blocking` 通过 `spawn_blocking` 执行日志、诊断与自启动等阻塞工作；`Tauri` 直接交给同一列表生成的 `generate_handler!`，保持存储、快捷键、输入、网络诊断与 WebSocket 命令各自的同步/异步语义。
+- 窗口范围：`WindowScope` 以集中声明（枚举与窗口集合）指定可调用的 label（`main`、`login`、`about`、`panel`、`update`、`oss-notice`、`toast`）。窗口检查先于任何分发与副作用，未知 label 一律拒绝。官方共享入口 chunk、注入脚本或跨多个路由的动态共享 modal chunk 可到达的命令允许全部合法窗口；`switchDisplayMonitor` 相关命令限 `main` 与 `panel`；WebSocket 桥接与 `socket::validate_caller` 一致，限 `main`/`panel`/`login`；各路由专属命令及 `login_window_ready` 收紧到对应窗口。
+- 类型化载荷：窗口与系统的 JSON 桥接命令使用 serde 结构体解析请求并序列化响应，覆盖窗口几何、命中区域、光标、提示、维护、安全区与诊断等载荷；缺失可选字段保留原有默认/回退语义，多余字段仍被接受。存储、快捷键、输入与 WebSocket 的 Tauri 命令沿用各自的领域结构体。`sync_native_menu` 仍向 `menu.rs` 传递动态 JSON，因为菜单项结构由菜单模块按运行时配置解析；`set_app_shortcuts` 保留动态配置值，以保持快捷键模块对未知动作键与 `invalid`/`duplicate` 错误的既有处理。
+- Linux 桥接扩展：注册表除 `tests/contracts.json` 中的 58 条官方 `application-runtime` 命令外，只允许带有来源说明的扩展白名单——`scripts/frontend-patches.mjs` 的 `restart_app`、`report_webview_metrics`、`login_window_ready`，以及 `scripts/platform.js` / `scripts/websocket.js` 的 `get_input_status`、`resume_input_monitor`、`native_ws_connect`、`native_ws_send`、`native_ws_close`。
+- 非 JSON/raw payload 对 JSON 桥接命令仍按原行为拒绝。
 
-其余命令由 `tauri::generate_handler!` 注册的 typed command 处理（计数器、重置归档、网络诊断、输入状态、WebSocket）。
-
-新增官方命令时，`tests/backend-coverage.test.mjs` 会检查 `tests/contracts.json` 中的每个运行时命令都能在 Rust 源码中找到对应字符串或函数。
+Rust 契约测试通过 `include_str!` 读取已提交的 `tests/contracts.json`，断言所有官方 `application-runtime` 命令都已注册且唯一、注册表其余命令全部落在白名单中，并检查每条策略非空、label 合法及代表性允许/拒绝。`tests/backend-coverage.test.mjs` 只检查任务栏/维护退出、safe-area 契约字段与注入脚本的原生行为。
 
 ## 窗口与命中区域
 

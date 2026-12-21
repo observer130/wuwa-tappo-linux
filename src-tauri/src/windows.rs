@@ -1,6 +1,7 @@
 use crate::geometry::work_area_insets;
 use crate::interaction::{HitUpdate, InteractionReader, InteractionSnapshot, InteractionStore};
 use gtk::prelude::{Cast, ContainerExt, WidgetExt, WidgetExtManual};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -17,53 +18,7 @@ use x11rb::rust_connection::RustConnection;
 pub(crate) use crate::interaction::MainGeometry;
 
 use crate::geometry::HitRegion;
-
-pub const COMMANDS: &[&str] = &[
-    "apply_main_window_position",
-    "close_about_window",
-    "close_login_window",
-    "close_oss_notice_window",
-    "close_panel_window",
-    "close_update_window",
-    "exit_app",
-    "exit_maintenance_app",
-    "finish_main_window_monitor_switch",
-    "get_app_update_detail",
-    "get_main_desktop_safe_area",
-    "get_main_taskbar_insets",
-    "get_maintenance_notice_payload",
-    "has_maintenance_notice",
-    "hide_main_after_maintenance_notice_ready",
-    "hide_toast_overlay",
-    "is_force_update_locked",
-    "open_about_window",
-    "open_login_window",
-    "open_maintenance_notice",
-    "open_oss_notice_window",
-    "open_panel_window",
-    "open_update_window",
-    "reset_local_data",
-    "restart_app",
-    "popup_main_dock_context_menu",
-    "report_webview_metrics",
-    "raise_panel_window_above_pets",
-    "resize_login_window_to_content",
-    "set_main_force_cursor_ignore",
-    "set_main_hit_region",
-    "set_main_skip_taskbar",
-    "set_main_swallow_mouse",
-    "set_main_window_content_bounds",
-    "set_main_window_fullscreen_shell",
-    "set_main_window_monitor_bounds",
-    "set_native_input_cursor",
-    "set_overlay_cursor",
-    "set_panel_window_collapsed",
-    "show_toast_overlay",
-    "sync_aux_windows_to_main_monitor",
-    "sync_main_window_to_current_monitor",
-    "sync_native_menu",
-    "login_window_ready",
-];
+use crate::ipc::{parse_args, parse_payload};
 
 #[derive(Default)]
 pub struct WindowState {
@@ -825,7 +780,16 @@ fn fullscreen_shell(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-fn safe_area(app: &AppHandle) -> Result<Value, String> {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopSafeArea {
+    insets: crate::geometry::Insets,
+    auto_hide_edge: Option<&'static str>,
+    foreground_fullscreen: bool,
+    foreground_application_fullscreen: bool,
+}
+
+fn safe_area(app: &AppHandle) -> Result<DesktopSafeArea, String> {
     let w = main_window(app)?;
     let m = w
         .current_monitor()
@@ -845,12 +809,12 @@ fn safe_area(app: &AppHandle) -> Result<Value, String> {
         webview_scale(app),
     );
     let (foreground, application_fullscreen, auto_hide_edge) = desktop_state(&m, &insets);
-    Ok(json!({
-        "insets": insets,
-        "autoHideEdge": auto_hide_edge,
-        "foregroundFullscreen": foreground,
-        "foregroundApplicationFullscreen": application_fullscreen,
-    }))
+    Ok(DesktopSafeArea {
+        insets,
+        auto_hide_edge,
+        foreground_fullscreen: foreground,
+        foreground_application_fullscreen: application_fullscreen,
+    })
 }
 
 fn x11_property_u32(connection: &RustConnection, window: u32, property: u32) -> Vec<u32> {
@@ -1005,14 +969,121 @@ fn dock_edge(
     None
 }
 
-fn payload(args: &Value) -> &Value {
-    args.get("payload").unwrap_or(args)
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApplyWindowPositionArgs {
+    #[serde(default)]
+    always_on_top: Option<bool>,
 }
-fn number(args: &Value, name: &str) -> Result<f64, String> {
-    args.get(name)
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite())
-        .ok_or_else(|| format!("Invalid {name}"))
+
+#[derive(Deserialize)]
+struct OpenLoginArgs {
+    #[serde(default)]
+    intent: Option<String>,
+    #[serde(default)]
+    compact: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct OpenPanelPayload {
+    #[serde(default)]
+    tab: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct OpenUpdateArgs {
+    #[serde(default)]
+    detail: Value,
+}
+
+#[derive(Deserialize)]
+struct OpenMaintenanceArgs {
+    #[serde(default)]
+    payload: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct ResizeLoginPayload {
+    width: f64,
+    height: f64,
+}
+
+#[derive(Deserialize)]
+struct ContentBoundsPayload {
+    width: f64,
+    height: f64,
+    #[serde(default, deserialize_with = "deserialize_present_f64")]
+    x: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "deserialize_present_f64")]
+    y: Option<Option<f64>>,
+}
+
+fn deserialize_present_f64<'de, D>(deserializer: D) -> Result<Option<Option<f64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<f64>::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize)]
+struct MonitorBoundsPayload {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WebviewMetrics {
+    device_pixel_ratio: f64,
+    inner_width: f64,
+    inner_height: f64,
+}
+
+#[derive(Deserialize)]
+struct EnabledArgs {
+    #[serde(default)]
+    enabled: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct SkipTaskbarArgs {
+    #[serde(default)]
+    skip: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct CursorArgs {
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PopupMenuArgs {
+    x: f64,
+    y: f64,
+}
+
+#[derive(Deserialize)]
+struct CollapsedArgs {
+    #[serde(default)]
+    collapsed: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResetLocalDataArgs {
+    #[serde(default)]
+    environment: Option<String>,
+    #[serde(default)]
+    local_count: Option<u64>,
+    #[serde(default)]
+    cumulative_count: Option<u64>,
+    #[serde(default)]
+    cuid: Option<String>,
+    #[serde(default)]
+    failure_message: Option<String>,
 }
 
 fn close(app: &AppHandle, label: &str) -> Result<Value, String> {
@@ -1033,441 +1104,699 @@ fn close(app: &AppHandle, label: &str) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
-pub fn dispatch(
+pub(crate) fn open_about_window(
     app: &AppHandle,
-    label: &str,
-    command: &str,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    let (w, existed) = show_aux(app, "about", "/about", (680., 700.))?;
+    if existed {
+        w.emit("about-open", ()).map_err(err)?;
+    }
+    Ok(Value::Null)
+}
+
+pub(crate) fn open_oss_notice_window(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    let (w, existed) = show_aux(app, "oss-notice", "/oss-notice", (780., 680.))?;
+    if existed {
+        w.emit("oss-notice-open", ()).map_err(err)?;
+    }
+    Ok(Value::Null)
+}
+
+pub(crate) fn open_login_window(
+    app: &AppHandle,
+    _label: &str,
     args: &Value,
 ) -> Result<Value, String> {
     let state = app.state::<WindowState>();
-    match command {
-        "open_about_window" => {
-            let (w, existed) = show_aux(app, "about", "/about", (680., 700.))?;
-            if existed {
-                w.emit("about-open", ()).map_err(err)?;
-            }
-        }
-        "open_oss_notice_window" => {
-            let (w, existed) = show_aux(app, "oss-notice", "/oss-notice", (780., 680.))?;
-            if existed {
-                w.emit("oss-notice-open", ()).map_err(err)?;
-            }
-        }
-        "open_login_window" => {
-            let intent = args
-                .get("intent")
-                .and_then(Value::as_str)
-                .unwrap_or("login");
-            if !["login", "show"].contains(&intent) {
-                return Err("Unknown login intent".into());
-            }
-            *state.pending_login.lock().map_err(err)? =
-                Some(json!({"intent":intent,"compact":args.get("compact")}));
-            let (w, _) = match show_aux(app, "login", "/login", (600., 660.)) {
-                Ok(window) => window,
-                Err(error) => {
-                    *state.pending_login.lock().map_err(err)? = None;
-                    return Err(error);
-                }
-            };
-            app.emit("cat-login-overlay", json!({"open": true}))
-                .map_err(err)?;
-            if state.login_ready.load(Ordering::Acquire) {
-                if let Some(pending) = state.pending_login.lock().map_err(err)?.take() {
-                    w.emit("login-modal-open", pending).map_err(err)?;
-                }
-            }
-        }
-        "login_window_ready" => {
-            if label != "login" {
-                return Err("Login readiness requires the login window".into());
-            }
-            state.login_ready.store(true, Ordering::Release);
-            if let Some(pending) = state.pending_login.lock().map_err(err)?.take() {
-                app.get_webview_window("login")
-                    .ok_or("Login window is unavailable")?
-                    .emit("login-modal-open", pending)
-                    .map_err(err)?;
-            }
-        }
-        "open_panel_window" => {
-            let tab = payload(args)
-                .get("tab")
-                .and_then(Value::as_str)
-                .unwrap_or("bag");
-            if !["bag", "atlas", "exchange", "room", "setting"].contains(&tab) {
-                return Err("Unknown panel tab".into());
-            }
-            let (w, existed) = show_aux(app, "panel", &format!("/panel?tab={tab}"), (1100., 760.))?;
-            if existed {
-                w.emit("panel-open-tab", tab).map_err(err)?;
-            }
-        }
-        "open_update_window" => {
-            *state.update.lock().map_err(err)? = args.get("detail").cloned().unwrap_or(Value::Null);
-            let (w, _) = show_aux(app, "update", "/update", (600., 500.))?;
-            w.emit("update-modal-open", ()).map_err(err)?;
-            w.emit(
-                "cat-app-update-available",
-                args.get("detail").cloned().unwrap_or(Value::Null),
-            )
-            .map_err(err)?;
-        }
-        "open_maintenance_notice" => {
-            let notice = args.get("payload").cloned().filter(|v| !v.is_null());
-            *state.maintenance.lock().map_err(err)? = Some(notice.clone().unwrap_or(Value::Null));
-            let (w, _) = show_aux(app, "update", "/update", (600., 500.))?;
-            w.emit("maintenance-notice-open", notice).map_err(err)?;
-        }
-        "close_about_window" => return close(app, "about"),
-        "close_oss_notice_window" => return close(app, "oss-notice"),
-        "close_login_window" => return close(app, "login"),
-        "close_panel_window" => return close(app, "panel"),
-        "close_update_window" => return close(app, "update"),
-        "get_app_update_detail" => return Ok(state.update.lock().map_err(err)?.clone()),
-        "get_maintenance_notice_payload" => {
-            return Ok(state
-                .maintenance
-                .lock()
-                .map_err(err)?
-                .clone()
-                .unwrap_or(Value::Null))
-        }
-        "has_maintenance_notice" => {
-            return Ok(json!(state.maintenance.lock().map_err(err)?.is_some()))
-        }
-        "is_force_update_locked" => {
-            let detail = state.update.lock().map_err(err)?;
-            return Ok(json!(detail
-                .get("forceUpdate")
-                .or_else(|| detail.get("forced"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false)));
-        }
-        "hide_main_after_maintenance_notice_ready" => main_window(app)?.hide().map_err(err)?,
-        "resize_login_window_to_content" => {
-            let p = payload(args);
-            let width = number(p, "width")?;
-            let height = number(p, "height")?;
-            if width <= 0. || height <= 0. {
-                return Err("Login dimensions must be positive".into());
-            }
-            let w = app
-                .get_webview_window("login")
-                .ok_or("Login window is unavailable")?;
-            let dpr = webview_scale(app);
-            let physical =
-                PhysicalSize::new((width * dpr).round() as u32, (height * dpr).round() as u32);
-            // The WM clamps every resize request against the current min/max
-            // size hints, so move the fixed-size constraints to the requested
-            // size first, then resize, then center for that same size.
-            // Resizing without moving the constraints was silently clamped
-            // away and the window was centered for a size it never took,
-            // leaving it offset toward the bottom-right of the work area
-            // instead of exactly centered.
-            w.set_min_size(Some(physical)).map_err(err)?;
-            w.set_max_size(Some(physical)).map_err(err)?;
-            w.set_size(physical).map_err(err)?;
-            center_on_main(app, &w, Some((width, height)))?;
-        }
-        "raise_panel_window_above_pets" => {
-            let w = app
-                .get_webview_window("panel")
-                .ok_or("Panel window is unavailable")?;
-            w.set_always_on_top(true).map_err(err)?;
-            w.set_focus().map_err(err)?;
-        }
-        "set_panel_window_collapsed" => {
-            let w = app
-                .get_webview_window("panel")
-                .ok_or("Panel window is unavailable")?;
-            let collapsed = payload(args)
-                .get("collapsed")
-                .and_then(Value::as_bool)
-                .ok_or("Missing collapsed state")?;
-            let mut previous = state.panel_collapsed.lock().map_err(err)?;
-            if *previous != collapsed {
-                let dpr = webview_scale(app);
-                let size = w.inner_size().map_err(err)?;
-                let css_width = size.width as f64 / dpr;
-                let css_height = size.height as f64 / dpr;
-                let min_width = if collapsed { 958. } else { 1100. };
-                let min_height = 760.;
-                w.set_min_size(Some(PhysicalSize::new(
-                    (min_width * dpr).round() as u32,
-                    (min_height * dpr).round() as u32,
-                )))
-                .map_err(err)?;
-                let width = (css_width + if collapsed { -142. } else { 142. }).max(min_width);
-                w.set_size(PhysicalSize::new(
-                    (width * dpr).round() as u32,
-                    (css_height.max(min_height) * dpr).round() as u32,
-                ))
-                .map_err(err)?;
-                *previous = collapsed;
-            }
-        }
-        "set_main_hit_region" => {
-            let update: HitUpdate = match serde_json::from_value(payload(args).clone()) {
-                Ok(update) => update,
-                Err(error) => {
-                    let message = format!("[HIT] rejected payload: {error}");
-                    let _ = crate::system::write_message(app, "warn", &message);
-                    return Err(error.to_string());
-                }
-            };
-            if update
-                .regions
-                .iter()
-                .chain(update.input_regions.iter())
-                .any(|r| !r.is_valid())
-            {
-                let _ = crate::system::write_message(
-                    app,
-                    "warn",
-                    "[HIT] rejected payload: invalid region geometry",
-                );
-                return Err("Invalid hit region geometry".into());
-            }
-            let counts = state.publish_hit_update(update);
-            let snapshot = state.interaction_snapshot();
-            let signature = snapshot.hit_state().log_signature(counts);
-            let changed = state
-                .hit_last
-                .lock()
-                .map(|mut last| last.replace(signature) != Some(signature))
-                .unwrap_or(false);
-            if changed {
-                let message = format!(
-                    "[HIT] regions={} input_regions={} window_passthrough={} chest_only_input={}",
-                    counts.0,
-                    counts.1,
-                    snapshot.window_passthrough(),
-                    snapshot.chest_only_input(),
-                );
-                let _ = crate::system::write_message(app, "info", &message);
-            }
-            if counts.0 > 0 && !state.hit_synced.swap(true, Ordering::Relaxed) {
-                let sample = snapshot
-                    .regions()
-                    .iter()
-                    .take(12)
-                    .map(|region| {
-                        format!(
-                            "({:.0},{:.0},{:.0}x{:.0})",
-                            region.left, region.top, region.width, region.height
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let message = format!("[HIT] first non-empty regions: {sample}");
-                let _ = crate::system::write_message(app, "info", &message);
-            }
-            apply_main_input_shape(app)?;
-        }
-        "set_main_force_cursor_ignore" => {
-            let enabled = args
-                .get("enabled")
-                .and_then(Value::as_bool)
-                .ok_or("Missing enabled state")?;
-            // Bookkeeping only: the shape stays interactive (see
-            // `ignores_input`). A later hit-region sync clears the flag with
-            // the same snapshot that publishes the new regions.
-            let changed = state.set_force_ignore(enabled);
-            if changed {
-                let message = format!("[SHAPE] force_ignore={enabled} (regions kept)");
-                let _ = crate::system::write_message(app, "info", &message);
-            }
-        }
-        "set_main_swallow_mouse" => {
-            let enabled = args
-                .get("enabled")
-                .and_then(Value::as_bool)
-                .ok_or("Missing enabled state")?;
-            state.set_swallow(enabled);
-            apply_main_input_shape(app)?;
-        }
-        "set_main_window_fullscreen_shell" => fullscreen_shell(app)?,
-        "set_main_window_monitor_bounds" => {
-            let p = payload(args);
-            let x = number(p, "x")?;
-            let y = number(p, "y")?;
-            let width = number(p, "width")?;
-            let height = number(p, "height")?;
-            if width <= 0. || height <= 0. {
-                return Err("Monitor dimensions must be positive".into());
-            }
-            let w = main_window(app)?;
-            // Validate the target before touching the input shape. If this
-            // command fails, the frontend does not send the matching
-            // `finish_main_window_monitor_switch`, so leaving the shape empty
-            // here would make the overlay permanently click-through.
-            w.available_monitors()
-                .map_err(err)?
-                .into_iter()
-                .find(|m| {
-                    m.position().x == x as i32
-                        && m.position().y == y as i32
-                        && m.size().width == width as u32
-                        && m.size().height == height as u32
-                })
-                .ok_or("Selected display is no longer available")?;
-            state.set_monitor_ignore(true);
-            if let Err(error) = apply_main_input_shape(app) {
-                state.set_monitor_ignore(false);
-                let _ = apply_main_input_shape(app);
-                return Err(error);
-            }
-            let result = (|| -> Result<(), String> {
-                // The payload comes from Tauri's monitor.position/size, so it
-                // is already physical. Using LogicalPosition here would apply
-                // the source monitor's scale and land on the wrong pixels when
-                // the two monitors use different DPI.
-                w.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32))
-                    .map_err(err)?;
-                w.set_size(PhysicalSize::new(
-                    width.round() as u32,
-                    height.round() as u32,
-                ))
-                .map_err(err)?;
-                Ok(())
-            })();
-            if let Err(error) = result {
-                state.set_monitor_ignore(false);
-                let _ = apply_main_input_shape(app);
-                return Err(error);
-            }
-        }
-        "finish_main_window_monitor_switch" => {
-            state.set_monitor_ignore(false);
-            apply_main_input_shape(app)?;
-        }
-        "set_main_window_content_bounds" => {
-            let p = payload(args);
-            let width = number(p, "width")?;
-            let height = number(p, "height")?;
-            if width <= 0. || height <= 0. {
-                return Err("Window dimensions must be positive".into());
-            }
-            let w = main_window(app)?;
-            let dpr = webview_scale(app);
-            if p.get("x").is_some() || p.get("y").is_some() {
-                w.set_position(PhysicalPosition::new(
-                    (number(p, "x")? * dpr).round() as i32,
-                    (number(p, "y")? * dpr).round() as i32,
-                ))
-                .map_err(err)?;
-            }
-            w.set_size(PhysicalSize::new(
-                (width * dpr).round() as u32,
-                (height * dpr).round() as u32,
-            ))
-            .map_err(err)?;
-        }
-        "apply_main_window_position" => {
-            let top = payload(args)
-                .get("alwaysOnTop")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            main_window(app)?.set_always_on_top(top).map_err(err)?;
-            // In the original fullscreen shell the Vue dock, not the OS window,
-            // applies the selected corner; moving this window would move it twice.
-            fullscreen_shell(app)?;
-        }
-        "sync_main_window_to_current_monitor" => {
-            let w = main_window(app)?;
-            w.set_visible_on_all_workspaces(true).map_err(err)?;
-        }
-        "sync_aux_windows_to_main_monitor" => {
-            for (name, w) in app.webview_windows() {
-                if name != "main" && name != "toast" {
-                    center_on_main(app, &w, None)?;
-                }
-            }
-        }
-        "report_webview_metrics" => {
-            let metrics = payload(args);
-            let scale = number(metrics, "devicePixelRatio")?;
-            let width = number(metrics, "innerWidth")?;
-            let height = number(metrics, "innerHeight")?;
-            if !(0.5..=4.0).contains(&scale) || width <= 0. || height <= 0. {
-                return Err("Invalid webview metrics".into());
-            }
-            // Publishing the reported scale and the derived geometry DPR in
-            // one snapshot keeps input-thread reads internally consistent.
-            let changed = state.publish_webview_scale(scale);
-            if changed {
-                let message =
-                    format!("[WEBVIEW] devicePixelRatio={scale} inner={width:.0}x{height:.0}");
-                let _ = crate::system::write_message(app, "info", &message);
-                // Auxiliary regions are stored in CSS coordinates too; refresh
-                // them when the webview scale changes (startup or monitor move).
-                for (label, _) in app.webview_windows() {
-                    if label != "main" && label != "toast" {
-                        let _ = refresh_geometry(app, &label);
-                    }
-                }
-            }
-        }
-        "get_main_desktop_safe_area" => return safe_area(app),
-        "get_main_taskbar_insets" => return Ok(safe_area(app)?["insets"].clone()),
-        "set_overlay_cursor" | "set_native_input_cursor" => {
-            let kind = args
-                .get("kind")
-                .and_then(Value::as_str)
-                .unwrap_or("default");
-            if !matches!(kind, "default" | "pointer" | "grab" | "grabbing") {
-                return Err("Unsupported cursor".into());
-            }
-            apply_cursor_command(app, kind)?;
-        }
-        "set_main_skip_taskbar" => {
-            let skip = args
-                .get("skip")
-                .and_then(Value::as_bool)
-                .ok_or("Missing skip state")?;
-            main_window(app)?.set_skip_taskbar(skip).map_err(err)?;
-        }
-        "show_toast_overlay" => {
-            // A new toast window is still hidden here. Show it before making
-            // it click-through: tao unwraps the GDK window, which is absent
-            // until the window has been realized.
-            let w = if let Some(w) = app.get_webview_window("toast") {
-                w
-            } else {
-                build_window(app, "toast", "/toast", (620., 160.), false)?
-            };
-            // Realize the window before making it click-through: tao unwraps
-            // the GDK window, which is absent while the window is still hidden.
-            w.show().map_err(err)?;
-            w.set_ignore_cursor_events(true).map_err(err)?;
-            center_on_main(app, &w, Some((620., 160.)))?;
-        }
-        "hide_toast_overlay" => {
-            if let Some(w) = app.get_webview_window("toast") {
-                w.hide().map_err(err)?;
-            }
-        }
-        "sync_native_menu" => return crate::menu::sync(app, args),
-        "popup_main_dock_context_menu" => {
-            return crate::menu::popup(
-                app,
-                &main_window(app)?,
-                number(args, "x")?,
-                number(args, "y")?,
-            )
-        }
-        "exit_app" => crate::lifecycle::request_exit(app),
-        // The maintenance notice covers the whole app. Its exit button has no
-        // in-app destination, so it closes the process like the original client.
-        "exit_maintenance_app" => crate::lifecycle::request_exit(app),
-        "reset_local_data" => return reset_local_data(app, args),
-        // The patched relaunch() calls this instead of the process plugin,
-        // whose main-thread restart tears down WebKitGTK before the next
-        // process can start.
-        "restart_app" => crate::lifecycle::request_restart(app)?,
-        _ => return Err(format!("Unsupported native command {command} from {label}")),
+    let args = parse_args::<OpenLoginArgs>(args)?;
+    let intent = args.intent.as_deref().unwrap_or("login");
+    if !["login", "show"].contains(&intent) {
+        return Err("Unknown login intent".into());
     }
+    *state.pending_login.lock().map_err(err)? =
+        Some(json!({"intent": intent, "compact": args.compact}));
+    let (w, _) = match show_aux(app, "login", "/login", (600., 660.)) {
+        Ok(window) => window,
+        Err(error) => {
+            *state.pending_login.lock().map_err(err)? = None;
+            return Err(error);
+        }
+    };
+    app.emit("cat-login-overlay", json!({"open": true}))
+        .map_err(err)?;
+    if state.login_ready.load(Ordering::Acquire) {
+        if let Some(pending) = state.pending_login.lock().map_err(err)?.take() {
+            w.emit("login-modal-open", pending).map_err(err)?;
+        }
+    }
+    Ok(Value::Null)
+}
+
+pub(crate) fn login_window_ready(
+    app: &AppHandle,
+    label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    if label != "login" {
+        return Err("Login readiness requires the login window".into());
+    }
+    let state = app.state::<WindowState>();
+    state.login_ready.store(true, Ordering::Release);
+    if let Some(pending) = state.pending_login.lock().map_err(err)?.take() {
+        app.get_webview_window("login")
+            .ok_or("Login window is unavailable")?
+            .emit("login-modal-open", pending)
+            .map_err(err)?;
+    }
+    Ok(Value::Null)
+}
+
+pub(crate) fn open_panel_window(
+    app: &AppHandle,
+    _label: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let payload = parse_payload::<OpenPanelPayload>(args)?;
+    let tab = payload.tab.as_deref().unwrap_or("bag");
+    if !["bag", "atlas", "exchange", "room", "setting"].contains(&tab) {
+        return Err("Unknown panel tab".into());
+    }
+    let (w, existed) = show_aux(app, "panel", &format!("/panel?tab={tab}"), (1100., 760.))?;
+    if existed {
+        w.emit("panel-open-tab", tab).map_err(err)?;
+    }
+    Ok(Value::Null)
+}
+
+pub(crate) fn open_update_window(
+    app: &AppHandle,
+    _label: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let state = app.state::<WindowState>();
+    let OpenUpdateArgs { detail } = parse_args(args)?;
+    *state.update.lock().map_err(err)? = detail.clone();
+    let (w, _) = show_aux(app, "update", "/update", (600., 500.))?;
+    w.emit("update-modal-open", ()).map_err(err)?;
+    w.emit("cat-app-update-available", detail).map_err(err)?;
+    Ok(Value::Null)
+}
+
+pub(crate) fn open_maintenance_notice(
+    app: &AppHandle,
+    _label: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let state = app.state::<WindowState>();
+    let OpenMaintenanceArgs { payload } = parse_args(args)?;
+    let notice = payload.filter(|value| !value.is_null());
+    *state.maintenance.lock().map_err(err)? = Some(notice.clone().unwrap_or(Value::Null));
+    let (w, _) = show_aux(app, "update", "/update", (600., 500.))?;
+    w.emit("maintenance-notice-open", notice).map_err(err)?;
+    Ok(Value::Null)
+}
+
+pub(crate) fn close_about_window(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    close(app, "about")
+}
+
+pub(crate) fn close_oss_notice_window(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    close(app, "oss-notice")
+}
+
+pub(crate) fn close_login_window(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    close(app, "login")
+}
+
+pub(crate) fn close_panel_window(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    close(app, "panel")
+}
+
+pub(crate) fn close_update_window(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    close(app, "update")
+}
+
+pub(crate) fn get_app_update_detail(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    let state = app.state::<WindowState>();
+    let update = state.update.lock().map_err(err)?.clone();
+    Ok(update)
+}
+
+pub(crate) fn get_maintenance_notice_payload(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    let state = app.state::<WindowState>();
+    let notice = state
+        .maintenance
+        .lock()
+        .map_err(err)?
+        .clone()
+        .unwrap_or(Value::Null);
+    Ok(notice)
+}
+
+pub(crate) fn has_maintenance_notice(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    let state = app.state::<WindowState>();
+    let has_notice = state.maintenance.lock().map_err(err)?.is_some();
+    Ok(json!(has_notice))
+}
+
+pub(crate) fn is_force_update_locked(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    let state = app.state::<WindowState>();
+    let detail = state.update.lock().map_err(err)?;
+    Ok(json!(detail
+        .get("forceUpdate")
+        .or_else(|| detail.get("forced"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)))
+}
+
+pub(crate) fn hide_main_after_maintenance_notice_ready(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    main_window(app)?.hide().map_err(err)?;
+    Ok(Value::Null)
+}
+
+pub(crate) fn resize_login_window_to_content(
+    app: &AppHandle,
+    _label: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let payload = parse_payload::<ResizeLoginPayload>(args)?;
+    if payload.width <= 0. || payload.height <= 0. {
+        return Err("Login dimensions must be positive".into());
+    }
+    let w = app
+        .get_webview_window("login")
+        .ok_or("Login window is unavailable")?;
+    let dpr = webview_scale(app);
+    let physical = PhysicalSize::new(
+        (payload.width * dpr).round() as u32,
+        (payload.height * dpr).round() as u32,
+    );
+    // The WM clamps every resize request against the current min/max
+    // size hints, so move the fixed-size constraints to the requested
+    // size first, then resize, then center for that same size.
+    // Resizing without moving the constraints was silently clamped
+    // away and the window was centered for a size it never took,
+    // leaving it offset toward the bottom-right of the work area
+    // instead of exactly centered.
+    w.set_min_size(Some(physical)).map_err(err)?;
+    w.set_max_size(Some(physical)).map_err(err)?;
+    w.set_size(physical).map_err(err)?;
+    center_on_main(app, &w, Some((payload.width, payload.height)))?;
+    Ok(Value::Null)
+}
+
+pub(crate) fn raise_panel_window_above_pets(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    let w = app
+        .get_webview_window("panel")
+        .ok_or("Panel window is unavailable")?;
+    w.set_always_on_top(true).map_err(err)?;
+    w.set_focus().map_err(err)?;
+    Ok(Value::Null)
+}
+
+pub(crate) fn set_panel_window_collapsed(
+    app: &AppHandle,
+    _label: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let state = app.state::<WindowState>();
+    let w = app
+        .get_webview_window("panel")
+        .ok_or("Panel window is unavailable")?;
+    let collapsed = parse_payload::<CollapsedArgs>(args)?
+        .collapsed
+        .ok_or("Missing collapsed state")?;
+    let mut previous = state.panel_collapsed.lock().map_err(err)?;
+    if *previous != collapsed {
+        let dpr = webview_scale(app);
+        let size = w.inner_size().map_err(err)?;
+        let css_width = size.width as f64 / dpr;
+        let css_height = size.height as f64 / dpr;
+        let min_width = if collapsed { 958. } else { 1100. };
+        let min_height = 760.;
+        w.set_min_size(Some(PhysicalSize::new(
+            (min_width * dpr).round() as u32,
+            (min_height * dpr).round() as u32,
+        )))
+        .map_err(err)?;
+        let width = (css_width + if collapsed { -142. } else { 142. }).max(min_width);
+        w.set_size(PhysicalSize::new(
+            (width * dpr).round() as u32,
+            (css_height.max(min_height) * dpr).round() as u32,
+        ))
+        .map_err(err)?;
+        *previous = collapsed;
+    }
+    Ok(Value::Null)
+}
+
+pub(crate) fn set_main_hit_region(
+    app: &AppHandle,
+    _label: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let state = app.state::<WindowState>();
+    let update: HitUpdate = match parse_payload(args) {
+        Ok(update) => update,
+        Err(error) => {
+            let message = format!("[HIT] rejected payload: {error}");
+            let _ = crate::system::write_message(app, "warn", &message);
+            return Err(error);
+        }
+    };
+    if update
+        .regions
+        .iter()
+        .chain(update.input_regions.iter())
+        .any(|r| !r.is_valid())
+    {
+        let _ = crate::system::write_message(
+            app,
+            "warn",
+            "[HIT] rejected payload: invalid region geometry",
+        );
+        return Err("Invalid hit region geometry".into());
+    }
+    let counts = state.publish_hit_update(update);
+    let snapshot = state.interaction_snapshot();
+    let signature = snapshot.hit_state().log_signature(counts);
+    let changed = state
+        .hit_last
+        .lock()
+        .map(|mut last| last.replace(signature) != Some(signature))
+        .unwrap_or(false);
+    if changed {
+        let message = format!(
+            "[HIT] regions={} input_regions={} window_passthrough={} chest_only_input={}",
+            counts.0,
+            counts.1,
+            snapshot.window_passthrough(),
+            snapshot.chest_only_input(),
+        );
+        let _ = crate::system::write_message(app, "info", &message);
+    }
+    if counts.0 > 0 && !state.hit_synced.swap(true, Ordering::Relaxed) {
+        let sample = snapshot
+            .regions()
+            .iter()
+            .take(12)
+            .map(|region| {
+                format!(
+                    "({:.0},{:.0},{:.0}x{:.0})",
+                    region.left, region.top, region.width, region.height
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let message = format!("[HIT] first non-empty regions: {sample}");
+        let _ = crate::system::write_message(app, "info", &message);
+    }
+    apply_main_input_shape(app)?;
+    Ok(Value::Null)
+}
+
+pub(crate) fn set_main_force_cursor_ignore(
+    app: &AppHandle,
+    _label: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let state = app.state::<WindowState>();
+    let enabled = parse_args::<EnabledArgs>(args)?
+        .enabled
+        .ok_or("Missing enabled state")?;
+    // Bookkeeping only: the shape stays interactive (see
+    // `ignores_input`). A later hit-region sync clears the flag with
+    // the same snapshot that publishes the new regions.
+    let changed = state.set_force_ignore(enabled);
+    if changed {
+        let message = format!("[SHAPE] force_ignore={enabled} (regions kept)");
+        let _ = crate::system::write_message(app, "info", &message);
+    }
+    Ok(Value::Null)
+}
+
+pub(crate) fn set_main_swallow_mouse(
+    app: &AppHandle,
+    _label: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let state = app.state::<WindowState>();
+    let enabled = parse_args::<EnabledArgs>(args)?
+        .enabled
+        .ok_or("Missing enabled state")?;
+    state.set_swallow(enabled);
+    apply_main_input_shape(app)?;
+    Ok(Value::Null)
+}
+
+pub(crate) fn set_main_window_fullscreen_shell(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    fullscreen_shell(app)?;
+    Ok(Value::Null)
+}
+
+pub(crate) fn set_main_window_monitor_bounds(
+    app: &AppHandle,
+    _label: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let state = app.state::<WindowState>();
+    let bounds = parse_payload::<MonitorBoundsPayload>(args)?;
+    if bounds.width <= 0. || bounds.height <= 0. {
+        return Err("Monitor dimensions must be positive".into());
+    }
+    let w = main_window(app)?;
+    // Validate the target before touching the input shape. If this
+    // command fails, the frontend does not send the matching
+    // `finish_main_window_monitor_switch`, so leaving the shape empty
+    // here would make the overlay permanently click-through.
+    w.available_monitors()
+        .map_err(err)?
+        .into_iter()
+        .find(|m| {
+            m.position().x == bounds.x as i32
+                && m.position().y == bounds.y as i32
+                && m.size().width == bounds.width as u32
+                && m.size().height == bounds.height as u32
+        })
+        .ok_or("Selected display is no longer available")?;
+    state.set_monitor_ignore(true);
+    if let Err(error) = apply_main_input_shape(app) {
+        state.set_monitor_ignore(false);
+        let _ = apply_main_input_shape(app);
+        return Err(error);
+    }
+    let result = (|| -> Result<(), String> {
+        // The payload comes from Tauri's monitor.position/size, so it
+        // is already physical. Using LogicalPosition here would apply
+        // the source monitor's scale and land on the wrong pixels when
+        // the two monitors use different DPI.
+        w.set_position(PhysicalPosition::new(
+            bounds.x.round() as i32,
+            bounds.y.round() as i32,
+        ))
+        .map_err(err)?;
+        w.set_size(PhysicalSize::new(
+            bounds.width.round() as u32,
+            bounds.height.round() as u32,
+        ))
+        .map_err(err)?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        state.set_monitor_ignore(false);
+        let _ = apply_main_input_shape(app);
+        return Err(error);
+    }
+    Ok(Value::Null)
+}
+
+pub(crate) fn finish_main_window_monitor_switch(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    let state = app.state::<WindowState>();
+    state.set_monitor_ignore(false);
+    apply_main_input_shape(app)?;
+    Ok(Value::Null)
+}
+
+pub(crate) fn set_main_window_content_bounds(
+    app: &AppHandle,
+    _label: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let bounds = parse_payload::<ContentBoundsPayload>(args)?;
+    if bounds.width <= 0. || bounds.height <= 0. {
+        return Err("Window dimensions must be positive".into());
+    }
+    let w = main_window(app)?;
+    let dpr = webview_scale(app);
+    if bounds.x.is_some() || bounds.y.is_some() {
+        let x = bounds.x.flatten().ok_or("Invalid x")?;
+        let y = bounds.y.flatten().ok_or("Invalid y")?;
+        w.set_position(PhysicalPosition::new(
+            (x * dpr).round() as i32,
+            (y * dpr).round() as i32,
+        ))
+        .map_err(err)?;
+    }
+    w.set_size(PhysicalSize::new(
+        (bounds.width * dpr).round() as u32,
+        (bounds.height * dpr).round() as u32,
+    ))
+    .map_err(err)?;
+    Ok(Value::Null)
+}
+
+pub(crate) fn apply_main_window_position(
+    app: &AppHandle,
+    _label: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let args = parse_payload::<ApplyWindowPositionArgs>(args)?;
+    let top = args.always_on_top.unwrap_or(true);
+    main_window(app)?.set_always_on_top(top).map_err(err)?;
+    // In the original fullscreen shell the Vue dock, not the OS window,
+    // applies the selected corner; moving this window would move it twice.
+    fullscreen_shell(app)?;
+    Ok(Value::Null)
+}
+
+pub(crate) fn sync_main_window_to_current_monitor(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    let w = main_window(app)?;
+    w.set_visible_on_all_workspaces(true).map_err(err)?;
+    Ok(Value::Null)
+}
+
+pub(crate) fn sync_aux_windows_to_main_monitor(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    for (name, w) in app.webview_windows() {
+        if name != "main" && name != "toast" {
+            center_on_main(app, &w, None)?;
+        }
+    }
+    Ok(Value::Null)
+}
+
+pub(crate) fn report_webview_metrics(
+    app: &AppHandle,
+    _label: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let state = app.state::<WindowState>();
+    let metrics = parse_payload::<WebviewMetrics>(args)?;
+    if !(0.5..=4.0).contains(&metrics.device_pixel_ratio)
+        || metrics.inner_width <= 0.
+        || metrics.inner_height <= 0.
+    {
+        return Err("Invalid webview metrics".into());
+    }
+    // Publishing the reported scale and the derived geometry DPR in
+    // one snapshot keeps input-thread reads internally consistent.
+    let changed = state.publish_webview_scale(metrics.device_pixel_ratio);
+    if changed {
+        let message = format!(
+            "[WEBVIEW] devicePixelRatio={} inner={:.0}x{:.0}",
+            metrics.device_pixel_ratio, metrics.inner_width, metrics.inner_height
+        );
+        let _ = crate::system::write_message(app, "info", &message);
+        // Auxiliary regions are stored in CSS coordinates too; refresh
+        // them when the webview scale changes (startup or monitor move).
+        for (label, _) in app.webview_windows() {
+            if label != "main" && label != "toast" {
+                let _ = refresh_geometry(app, &label);
+            }
+        }
+    }
+    Ok(Value::Null)
+}
+
+pub(crate) fn get_main_desktop_safe_area(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    serde_json::to_value(safe_area(app)?).map_err(err)
+}
+
+pub(crate) fn get_main_taskbar_insets(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    serde_json::to_value(safe_area(app)?.insets).map_err(err)
+}
+
+fn set_cursor_from_args(app: &AppHandle, args: &Value) -> Result<Value, String> {
+    let args = parse_args::<CursorArgs>(args)?;
+    let kind = args.kind.as_deref().unwrap_or("default");
+    if !matches!(kind, "default" | "pointer" | "grab" | "grabbing") {
+        return Err("Unsupported cursor".into());
+    }
+    apply_cursor_command(app, kind)?;
+    Ok(Value::Null)
+}
+
+pub(crate) fn set_overlay_cursor(
+    app: &AppHandle,
+    _label: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    set_cursor_from_args(app, args)
+}
+
+pub(crate) fn set_native_input_cursor(
+    app: &AppHandle,
+    _label: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    set_cursor_from_args(app, args)
+}
+
+pub(crate) fn set_main_skip_taskbar(
+    app: &AppHandle,
+    _label: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let skip = parse_args::<SkipTaskbarArgs>(args)?
+        .skip
+        .ok_or("Missing skip state")?;
+    main_window(app)?.set_skip_taskbar(skip).map_err(err)?;
+    Ok(Value::Null)
+}
+
+pub(crate) fn show_toast_overlay(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    // A new toast window is still hidden here. Show it before making
+    // it click-through: tao unwraps the GDK window, which is absent
+    // until the window has been realized.
+    let w = if let Some(w) = app.get_webview_window("toast") {
+        w
+    } else {
+        build_window(app, "toast", "/toast", (620., 160.), false)?
+    };
+    // Realize the window before making it click-through: tao unwraps
+    // the GDK window, which is absent while the window is still hidden.
+    w.show().map_err(err)?;
+    w.set_ignore_cursor_events(true).map_err(err)?;
+    center_on_main(app, &w, Some((620., 160.)))?;
+    Ok(Value::Null)
+}
+
+pub(crate) fn hide_toast_overlay(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    if let Some(w) = app.get_webview_window("toast") {
+        w.hide().map_err(err)?;
+    }
+    Ok(Value::Null)
+}
+
+pub(crate) fn sync_native_menu(
+    app: &AppHandle,
+    _label: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    crate::menu::sync(app, args)
+}
+
+pub(crate) fn popup_main_dock_context_menu(
+    app: &AppHandle,
+    _label: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let position = parse_args::<PopupMenuArgs>(args)?;
+    crate::menu::popup(app, &main_window(app)?, position.x, position.y)
+}
+
+pub(crate) fn exit_app(app: &AppHandle, _label: &str, _args: &Value) -> Result<Value, String> {
+    crate::lifecycle::request_exit(app);
+    Ok(Value::Null)
+}
+
+// The maintenance notice covers the whole app. Its exit button has no
+// in-app destination, so it closes the process like the original client.
+pub(crate) fn exit_maintenance_app(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    crate::lifecycle::request_exit(app);
+    Ok(Value::Null)
+}
+
+// The patched relaunch() calls this instead of the process plugin,
+// whose main-thread restart tears down WebKitGTK before the next
+// process can start.
+pub(crate) fn restart_app(app: &AppHandle, _label: &str, _args: &Value) -> Result<Value, String> {
+    crate::lifecycle::request_restart(app)?;
     Ok(Value::Null)
 }
 
@@ -1493,25 +1822,24 @@ pub(crate) fn hide_windows(app: &AppHandle) {
 /// persisted the pending click counters. The archived cumulative total is the
 /// larger of the displayed and cumulative counts so a later login can restore
 /// the gross count the user had before the reset.
-fn reset_local_data(app: &AppHandle, args: &Value) -> Result<Value, String> {
+pub(crate) fn reset_local_data(
+    app: &AppHandle,
+    _label: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let args = parse_args::<ResetLocalDataArgs>(args)?;
     let environment = args
-        .get("environment")
-        .and_then(Value::as_str)
+        .environment
+        .as_deref()
         .filter(|value| !value.trim().is_empty())
         .ok_or("Invalid environment")?;
-    let local_count = count(args, "localCount")?;
-    let cumulative_count = match args.get("cumulativeCount") {
-        None | Some(Value::Null) => None,
-        Some(_) => Some(count(args, "cumulativeCount")?),
-    };
-    let cuid = args
-        .get("cuid")
-        .and_then(Value::as_str)
-        .ok_or("Invalid cuid")?;
+    let local_count = args.local_count.ok_or("Invalid localCount")?;
+    let cumulative_count = args.cumulative_count;
+    let cuid = args.cuid.as_deref().ok_or("Invalid cuid")?;
     // failureMessage is the settings row's localized error text; it is only
     // echoed back by the frontend, so validating its presence is enough.
-    args.get("failureMessage")
-        .and_then(Value::as_str)
+    args.failure_message
+        .as_deref()
         .ok_or("Invalid failureMessage")?;
 
     let store = app.state::<crate::storage::CounterStore>();
@@ -1539,14 +1867,6 @@ fn reset_local_data(app: &AppHandle, args: &Value) -> Result<Value, String> {
         let _ = crate::lifecycle::request_restart(&handle);
     });
     Ok(Value::Null)
-}
-
-fn count(args: &Value, name: &str) -> Result<u64, String> {
-    args.get(name)
-        .and_then(Value::as_f64)
-        .filter(|value| value.is_finite() && *value >= 0.0)
-        .map(|value| value.trunc() as u64)
-        .ok_or_else(|| format!("Invalid {name}"))
 }
 
 pub fn setup(app: &AppHandle) -> Result<(), String> {

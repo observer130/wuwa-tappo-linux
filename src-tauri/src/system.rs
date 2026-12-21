@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
@@ -119,6 +120,15 @@ fn remember_diagnostic_run(runs: &mut VecDeque<String>, run_id: &str, status: &s
 /// The frontend retries the same run id, so successful results are memoized per
 /// run id to avoid repeating probes and to report `already_collected` on the
 /// retry. Failed probes are not memoized so a retry can still recover.
+#[derive(Serialize)]
+pub(crate) struct NetworkDiagnosticsResult {
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resource_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resource_source: Option<&'static str>,
+}
+
 #[tauri::command]
 pub async fn run_network_diagnostics(
     app: AppHandle,
@@ -127,7 +137,7 @@ pub async fn run_network_diagnostics(
     assets_host: Option<String>,
     pre_release: bool,
     run_id: String,
-) -> Result<Value, String> {
+) -> Result<NetworkDiagnosticsResult, String> {
     let api_host = validate_diagnostic_url(&api_base, true)?;
     let assets_host = match assets_host.as_deref() {
         Some(raw) if !raw.trim().is_empty() => Some(validate_diagnostic_url(raw, false)?),
@@ -146,7 +156,11 @@ pub async fn run_network_diagnostics(
             .lock()
             .map_err(|_| "network diagnostic state poisoned")?;
         if runs.iter().any(|seen| seen == &run_id) {
-            return Ok(json!({ "status": "already_collected" }));
+            return Ok(NetworkDiagnosticsResult {
+                status: "already_collected",
+                resource_url: None,
+                resource_source: None,
+            });
         }
     }
     let api_status = probe_diagnostic_host(&api_host).await;
@@ -167,12 +181,15 @@ pub async fn run_network_diagnostics(
              api={api_host}:{api_status} assets={assets_status:?}"
         ),
     );
-    let mut result = json!({ "status": status });
+    let mut result = NetworkDiagnosticsResult {
+        status,
+        resource_url: None,
+        resource_source: None,
+    };
     if status == "complete" {
         if let Some(host) = assets_host {
-            result["resource_url"] =
-                json!(format!("https://{host}/app/json-host/latest_host.json"));
-            result["resource_source"] = json!("native_assets_probe");
+            result.resource_url = Some(format!("https://{host}/app/json-host/latest_host.json"));
+            result.resource_source = Some("native_assets_probe");
         }
     }
     if let Ok(mut runs) = recent_diagnostic_runs().lock() {
@@ -181,48 +198,100 @@ pub async fn run_network_diagnostics(
     Ok(result)
 }
 
-pub fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Option<Result<Value, String>> {
-    let result = match command {
-        "get_track_os_info" => {
-            let (_, version) = os_release();
-            Ok(json!({"os": "Linux", "osVersion": version}))
-        }
-        "get_boot_diagnostics" => Ok(boot_diagnostics(app)),
-        "write_app_log" => {
-            let level = args.get("level").and_then(Value::as_str);
-            let message = args.get("message").and_then(Value::as_str);
-            match (level, message) {
-                (Some(level), Some(message)) => {
-                    write_message(app, level, message).map(|_| Value::Null)
-                }
-                _ => Err("write_app_log requires string level and message".into()),
-            }
-        }
-        // The Linux rebuild has no signed updater; the UI falls back to "latest".
-        "check_app_update" => Ok(Value::Null),
-        "is_devtools_hotkeys_build" => Ok(json!(false)),
-        "is_internal_testing_build" => Ok(json!(false)),
-        "is_elevated_autostart_enabled" => app
+#[derive(Deserialize)]
+struct AppLogArgs {
+    #[serde(default)]
+    level: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AutostartArgs {
+    #[serde(default)]
+    enabled: Option<bool>,
+}
+
+pub(crate) fn write_app_log(app: &AppHandle, _label: &str, args: &Value) -> Result<Value, String> {
+    let args = crate::ipc::parse_args::<AppLogArgs>(args)?;
+    match (args.level, args.message) {
+        (Some(level), Some(message)) => write_message(app, &level, &message).map(|_| Value::Null),
+        _ => Err("write_app_log requires string level and message".into()),
+    }
+}
+
+pub(crate) fn get_track_os_info(
+    _app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    let (_, version) = os_release();
+    Ok(json!({"os": "Linux", "osVersion": version}))
+}
+
+pub(crate) fn get_boot_diagnostics(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    Ok(boot_diagnostics(app))
+}
+
+// The Linux rebuild has no signed updater; the UI falls back to "latest".
+pub(crate) fn check_app_update(
+    _app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    Ok(Value::Null)
+}
+
+pub(crate) fn is_devtools_hotkeys_build(
+    _app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    Ok(json!(false))
+}
+
+pub(crate) fn is_internal_testing_build(
+    _app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    Ok(json!(false))
+}
+
+pub(crate) fn is_elevated_autostart_enabled(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    app.autolaunch()
+        .is_enabled()
+        .map(Value::from)
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn set_elevated_autostart(
+    app: &AppHandle,
+    _label: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let enabled = crate::ipc::parse_args::<AutostartArgs>(args)?.enabled;
+    match enabled {
+        Some(true) => app
             .autolaunch()
-            .is_enabled()
-            .map(Value::from)
+            .enable()
+            .map(|_| Value::Null)
             .map_err(|e| e.to_string()),
-        "set_elevated_autostart" => match args.get("enabled").and_then(Value::as_bool) {
-            Some(true) => app
-                .autolaunch()
-                .enable()
-                .map(|_| Value::Null)
-                .map_err(|e| e.to_string()),
-            Some(false) => app
-                .autolaunch()
-                .disable()
-                .map(|_| Value::Null)
-                .map_err(|e| e.to_string()),
-            None => Err("set_elevated_autostart requires boolean enabled".into()),
-        },
-        _ => return None,
-    };
-    Some(result)
+        Some(false) => app
+            .autolaunch()
+            .disable()
+            .map(|_| Value::Null)
+            .map_err(|e| e.to_string()),
+        None => Err("set_elevated_autostart requires boolean enabled".into()),
+    }
 }
 
 #[cfg(test)]
