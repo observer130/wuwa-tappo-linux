@@ -5,6 +5,8 @@ import { verifyContract } from './verify-contract.mjs';
 import path from 'node:path';
 import {
   patchAbout,
+  patchNetworkDiagnostics,
+  verifySocketTarget,
   patchGlobalAuth,
   patchChestTimers,
   patchCookieStorage,
@@ -53,7 +55,8 @@ styles.set(petCursorName, patchPetCursor(petCursorSource));
 
 const original = files.get(entry);
 if (!original) throw new Error(`Frontend entry module ${entry} is missing.`);
-const withTitle = patchMainTitle(original, config.productName);
+verifySocketTarget(files.values(), config);
+const withTitle = patchMainTitle(patchNetworkDiagnostics(original, config), config.productName);
 files.set(entry, patchCookieStorage(global ? withTitle : patchDomesticSdkUrls(withTitle)));
 
 function patchOne(description, matches, patch) {

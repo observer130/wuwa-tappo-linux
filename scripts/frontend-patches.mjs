@@ -219,3 +219,30 @@ export function patchGlobalAuth(source) {
       }
       return !startupRenewAttempted&&t&&getCookie("infoToken")===t`);
 }
+
+// The official diagnostics also fetch resources after a native rejection.
+// Keep that fallback on the verified region's pointer and refuse redirects.
+export function patchNetworkDiagnostics(source, config) {
+  const api = new URL(config.configUrl).origin;
+  const host = 'const n=new URL(t.data.assets_host.trim());return n.protocol!=="https:"||n.username||n.password||n.port&&n.port!=="443"?void 0:safeUrl(n.href)';
+  const fetch = 'const g=await fetch(n,{signal:r.signal,cache:"no-store",credentials:"omit",headers:t==="api"&&PRE_RELEASE_ENABLED?';
+  for (const anchor of [host, fetch, `ApiHost="${api}"`, `function fallbackResourceUrl(){return"${config.pointerUrl}"}`]) {
+    if (source.split(anchor).length !== 2) throw new Error('Regional diagnostic anchor changed or duplicated');
+  }
+  return source.replace(host, `const origin="${config.assetsOrigin}";
+    return [origin,origin+"/",origin+":443",origin+":443/"].includes(t.data.assets_host)?origin:void 0`)
+    .replace(fetch, fetch.replace('signal:r.signal', 'redirect:"error",signal:r.signal'));
+}
+
+export function verifySocketTarget(modules, config) {
+  const origin = new URL(config.configUrl).origin;
+  const anchors = [
+    `function dw(o){if(o)return o;const a="${origin}".trim();return a||""}`,
+    'const D=dw(o.wsUrl),J=cn("infoToken"),ae=o.socketPath??"/socket.io"',
+    'path:ae,transports:["websocket"],upgrade:!1,query:fe,forceNew:!0',
+  ];
+  const matches = [...modules].filter(source => source.includes(anchors[1]));
+  if (matches.length !== 1 || anchors.some(anchor => matches[0].split(anchor).length !== 2)) {
+    throw new Error('Regional Socket.IO endpoint or transport changed');
+  }
+}
