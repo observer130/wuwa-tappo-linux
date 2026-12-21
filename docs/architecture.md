@@ -4,7 +4,7 @@ Wuwa Tappo Linux 由两半组成：**官方静态前端**和**重建的 Linux �
 
 ## 构建区域与本地身份
 
-`scripts/build.mjs` 选择本区来源、产物目录和 Tauri 配置。前端准备后记录构建身份，`build.rs` 校验对应的资源和 target，将同一配置传给 `tauri_build` 和 `generate_context!`。运行时固定区域，不根据语言、参数或账号切换。下图为 CN，GLOBAL 只注入公共平台脚本，不注入国服账号历史和 WebSocket 桥接，原生连接和诊断也拒绝 GLOBAL 请求。
+`scripts/build.mjs` 选择本区来源、产物目录和 Tauri 配置。前端准备后记录构建身份，`build.rs` 校验对应的资源和 target，将同一配置传给 `tauri_build` 和 `generate_context!`。运行时固定区域，不根据语言、参数或账号切换。下图为 CN。两区均注入公共平台脚本和本区 WebSocket 桥接，只有 CN 注入国服账号历史。
 
 | 身份 | CN | GLOBAL |
 | --- | --- | --- |
@@ -59,7 +59,7 @@ WebKitGTK 使用本区应用数据目录，计数、快捷键、重置记录和�
 
 `main` 之外的所有窗口都是按需创建、关闭时仅 `hide`，再次打开复用实例。主窗口关闭时，如果托盘创建成功则隐藏到托盘；托盘菜单的“退出”会走前端 `quitApp` 的保存计数/断开 Socket 流程。托盘不可用或创建失败时关闭主窗口直接退出，避免留下无法唤出的后台进程和单实例锁。`F9` 在窗口隐藏到托盘时也会恢复窗口。登录窗口通过 `login_window_ready` + `login-modal-open` 事件避免首帧竞态。
 
-退出与重启由原生层结束进程。前端 `quitApp` / `restartApp` 先发 `cat-persist-clicks-before-exit` 与 `cat-disconnect-socket-before-exit` 并等待对应的 `done` 事件；后端立即回 `cat-persist-clicks-done`（点击计数由前端在每次上报成功时写盘）并在 `cat-disconnect-socket-before-exit` 时关闭 Socket，再回 `cat-disconnect-socket-done`。随后 `exit_app` / `restart_app` 隐藏窗口，在独立线程中等待 100 ms 后按“关闭 Socket → 停止输入监听 → flush/drain 并停止日志服务 → 释放单实例锁”的顺序清理并调用 `std::process::exit(0)`；`RunEvent::Exit` 复用同一幂等清理。在 GTK 事件回调里同步走 Tauri 的优雅退出会在 WebKitGTK teardown 阶段卡死，关闭窗口路径也使用同一方式。所有终止入口由 `lifecycle` 模块统一协调，首个退出或重启请求生效，重复请求被忽略；替换进程 exec 成功后安排旧进程退出，不等待 GTK 就绪；创建失败时原进程持锁继续运行并返回错误。
+退出与重启由原生层结束进程。前端 `quitApp` / `restartApp` 先发 `cat-persist-clicks-before-exit` 与 `cat-disconnect-socket-before-exit` 并等待对应的 `done` 事件；主窗口完成计数保存和断开连接的异步处理后分别发出 `cat-persist-clicks-done` 和 `cat-disconnect-socket-done`，官方等待上限分别为 3 秒和 2 秒。无托盘关闭时复用 `tray-quit`，若前端尚未就绪或无响应，6 秒后触发原生退出。随后 `exit_app` / `restart_app` 隐藏窗口，在独立线程中等待 100 ms 后按“关闭 Socket → 停止输入监听 → flush/drain 并停止日志服务 → 释放单实例锁”的顺序清理并调用 `std::process::exit(0)`；`RunEvent::Exit` 复用同一幂等清理。在 GTK 事件回调里同步走 Tauri 的优雅退出会在 WebKitGTK teardown 阶段卡死，关闭窗口路径也使用同一方式。所有终止入口由 `lifecycle` 模块统一协调，首个退出或重启请求生效，重复请求被忽略；替换进程 exec 成功后安排旧进程退出，不等待 GTK 就绪；创建失败时原进程持锁继续运行并返回错误。
 
 ## 命令路由
 
@@ -129,7 +129,7 @@ Linux 上 GTK 可能通过 XSettings 应用 1.25/1.5 等分数缩放，而 Tauri
 
 ## 原生 WebSocket 代理
 
-`scripts/websocket.js` 只在目标为 `wss://api-mc-wuwatappo.kurogames-global.com/socket.io/` 时替换浏览器 `WebSocket`：
+构建时从 `scripts/regions.mjs` 生成本区 API 主机、资源主机和诊断资源指针。准备脚本核对官方前端的 API、Socket.IO transport、默认路径和资源指针。每个二进制只向 `scripts/websocket.js` 传入本区 API 主机。桥接仅接受该主机的 WSS 443 和精确路径 `/socket.io/`，保留查询参数的顺序与编码。其他目标由浏览器自行处理。
 
 1. `native_ws_connect` 校验调用窗口（`main` / `panel` / `login`）、窗口 URL 与目标 URL。
 2. `socket.rs` 用 `tokio-tungstenite` 建立连接，通过 Tauri Channel 推送 `open` / `text` / `binary` / `error` / `close`。
@@ -145,7 +145,7 @@ Linux 上 GTK 可能通过 XSettings 应用 1.25/1.5 等分数缩放，而 Tauri
 - `logging/` 负责日志落盘：单条在写入前对 URL 查询串、token、Cookie、Authorization、Bearer 等脱敏，转义换行与控制字符，并截断到 32K 字符；调用方只入有界队列（1024 条，每条超过 128 KiB 时仅保留占位消息），由单个后台线程按 FIFO 顺序写入，不在输入/窗口路径做文件 I/O。队列满时丢弃低优先级（trace/debug/info），warn/error 有预留容量并可淘汰最旧的等待中低优先级条目；全部槽位都是高优先级时新消息返回错误并计数，不静默丢失。日志目录 0700、文件 0600，单文件超过 2 MiB 滚动为 `app.log.1`。退出时先 flush 再 drain/停止后台线程。`system::write_message` 保留为兼容包装。
 - 逐次鼠标坐标类 debug 日志默认在 release 构建禁用、debug 构建开启，可通过 `logging::debug_enabled` / `set_debug_enabled` 与 `debug_log!` 宏控制；宏在禁用时不格式化参数也不入队。info 日志同样可用 `info_enabled` / `set_info_enabled` 与 `info_log!` 控制；warn/error 始终放行。
 - `reset_local_data`（设置页“清除全部本地缓存”）按 `environment`/`cuid` 把重置前的总点击数写入 `reset_archive`，并在同一把锁、同一次原子写中清空该环境的全部计数；写入失败时磁盘上的计数与归档保持原样。同一次写入还记录 `pending_reset`，在恢复完成前拒绝该环境的计数写入。随后重置快捷键并重启；启动时先恢复默认快捷键、删除 WebKit 缓存与 LocalStorage，再清除恢复记录，兼容旧 `.reset-pending` 标记。失败时停止启动，下次幂等重试，不再归档。再次登录时 `load_reset_click_archive` 返回存档值，前端据此恢复总点击数。
-- CN 的 `run_network_diagnostics` 只接受官方 HTTPS 主机（API host 固定，资源 host 限定 `*.kurogames-global.com`），对 443 做带超时的连通性探测，返回 `status`（`complete`/`timeout`/`network_error`）与资源地址；只探测 TCP 443 可达性，不代表 TLS 握手或 HTTP 请求可用。同一 `runId` 的重复调用返回 `already_collected`，不会重复探测，且只有 `complete` 结果会被记忆，失败后的重试仍会重新探测。
+- `run_network_diagnostics` 在读取去重缓存前核对编译区域和精确 HTTPS 来源，区分 API 与资源主机，对 443 做带超时的连通性探测，返回 `status`（`complete`/`timeout`/`network_error`）与资源地址；只探测 TCP 443 可达性，不代表 TLS 握手或 HTTP 请求可用。同一 `runId` 的重复调用返回 `already_collected`，不会重复探测，且只有 `complete` 结果会被记忆，失败后的重试仍会重新探测。
 
 ## 前端补丁流水线
 
@@ -205,6 +205,6 @@ WebKitGTK 没有登录框历史下拉能力，因此登录窗口额外注入 `sc
 ## 安全边界
 
 - 不执行官方 Windows 安装包；`extract-assets.mjs` 只读取 PE 与嵌入资源。
-- 原生 WebSocket 仅允许官方国服 HTTPS/WSS 域名与固定路径。
+- 原生 WebSocket 仅允许本区官方 WSS 主机与固定路径。诊断前端禁止跟随重定向，活动配置未提供可信来源时使用本区固定资源指针。
 - 日志脱敏后再落盘；窗口错误信息不包含 token/URL 查询参数。
 - `csp: null` 是官方前端运行所必需，意味着前端可加载其原有远程 SDK；本项目不额外注入远程代码。

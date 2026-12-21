@@ -4,7 +4,7 @@
 
 CN 和 GLOBAL 可以分别安装，一次只能运行一个。切换前请从托盘退出当前实例。两区都启用自启动时只有先获得锁的实例能启动，建议只为常用区域开启自启动。
 
-GLOBAL 的浏览器回调已用合成数据离线验证。实际浏览器回跳、角色选择、UID 发码与登录、会话续期、退出和断网恢复仍需账号验证。原生 WebSocket、网络诊断和国服账号历史在 GLOBAL 中未启用。下文国服登录和网络排查步骤仅适用于 CN。
+GLOBAL 的浏览器回调已用合成数据离线验证。实际浏览器回跳、角色选择、UID 发码与登录、会话续期、退出和断网恢复仍需账号验证。国服账号历史仅限 CN。两区的网络诊断分别使用本区配置。
 
 ### GLOBAL 浏览器登录没有回到应用
 
@@ -173,17 +173,18 @@ chest-only 模式（游戏模式中宝箱就绪）把主窗口输入区域收窄
 - 登录态保存在应用数据目录的 `localstorage/` 中，可用“彻底重置”重新登录；不要把该目录或 token 发给他人。
 - 检查系统时间是否准确，TLS 与签名校验对时间敏感。
 - 官方维护期间会显示维护提示；此时“退出”会关闭整个应用。
-- 联机需要能访问 `api-mc-wuwatappo.kurogames-global.com`；代理只允许该官方端点。
+- 联机需要能访问所安装区域的官方 API 主机，具体地址见下表。
 
 ## 联机时报 WebSocket 错误
 
-原生代理只接受：
+原生代理仅接受本区 API 主机的 WSS 443 和 `/socket.io/` 路径。网络诊断使用同区 HTTPS 来源。
 
-```
-wss://api-mc-wuwatappo.kurogames-global.com/socket.io/
-```
+| 区域 | API 主机 | 资源主机 | 诊断指针 |
+| --- | --- | --- | --- |
+| CN | `api-mc-wuwatappo.kurogames-global.com` | `mc-wuwatappo.kurogames-global.com` | `latest_host.json` |
+| GLOBAL | `api-wutheringwaves-wuwatappo.kurogames-global.com` | `wutheringwaves-wuwatappo.kurogames-global.com` | `latest-global_host.json` |
 
-并校验调用窗口为 `main` / `panel` / `login`。公司代理、透明代理或 DNS 劫持可能改变证书/主机名，导致握手失败。查看日志中的 `WebSocket handshake rejected` 或 `TLS` 信息。
+原生诊断的 `complete` 仅表示请求探测的主机可通过 TCP 443 连接。WebSocket 还会校验调用窗口为 `main`、`panel` 或 `login`。公司代理、透明代理或 DNS 劫持可能改变证书/主机名，导致握手失败。查看日志中的 `WebSocket handshake rejected` 或 `TLS` 信息。
 
 ## 断网/恢复后离线提示更新不及时
 

@@ -109,6 +109,14 @@ WUWA_REGION=global CARGO_TARGET_DIR="$PWD/src-tauri/target/global" \
 
 在有 X11 的环境下，可用相同的区域和 target 环境变量执行 `cargo run --locked --manifest-path src-tauri/Cargo.toml --example identity_probe`。探针在临时 HOME 中验证应用路径和自启动项，不需要登录。
 
+默认 Rust 测试不访问官方服务。以下命令显式运行本区 TCP 诊断、Engine.IO 3 握手和重新连接测试，仅连接编译时指定的主机。先准备对应区域前端。
+
+```bash
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib live_regional_ -- --ignored
+WUWA_REGION=global CARGO_TARGET_DIR="$PWD/src-tauri/target/global" \
+  cargo test --locked --manifest-path src-tauri/Cargo.toml --lib live_regional_ -- --ignored
+```
+
 GLOBAL deb 额外安装 `/usr/share/applications/wuwa-tappo-global-auth.desktop`。GLOBAL 源码构建后用 `./install.sh --region global --register-callback` 注册本地 release 二进制。请勿同时使用不同副本接收回调。
 
 deb 适合发行版打包测试；它不会把用户加入 `input` 组，安装后需手动执行 `sudo usermod -aG input "$USER"` 并重新登录。桌面菜单直接启动时，二进制会自行设置透明窗口所需环境变量。
@@ -131,6 +139,8 @@ npm run test:rust
 
 | 补丁 | 目的 |
 | --- | --- |
+| `verifySocketTarget` | 核对本区 Socket.IO 地址、路径和 websocket transport |
+| `patchNetworkDiagnostics` | 限定诊断中的活动配置来源及资源指针，禁止重定向 |
 | `patchMainTitle` | 保持主窗口标题与本区桌面项一致 |
 | `patchDomesticSdkUrls` | 仅 CN。把官方协议相对 SDK 地址改为 HTTPS，适配 `tauri://localhost` |
 | `patchCookieStorage` | WebKitGTK 不向 `tauri://` 暴露 JavaScript Cookie；把登录 token 镜像到同源 LocalStorage，重启后仍能恢复登录 |
