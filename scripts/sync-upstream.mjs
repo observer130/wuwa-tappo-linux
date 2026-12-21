@@ -4,48 +4,20 @@ import { access, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { parseManifest, parseRegion, regionConfig, validateLock, validateManifestUrl } from './regions.mjs';
+import { readAssetModules } from './inventory-contract.mjs';
+
 const root = fileURLToPath(new URL('../', import.meta.url));
 const fileOps = { access, mkdir, mkdtemp, readFile, rename, rm, writeFile };
-export const configUrl = 'https://api-mc-wuwatappo.kurogames-global.com/api/common/activity-config';
-export const assetsOrigin = 'https://mc-wuwatappo.kurogames-global.com';
+export const { configUrl, assetsOrigin } = regionConfig();
 
-export function officialAssetUrl(value) {
-  const url = new URL(value);
-  if (url.origin !== assetsOrigin || url.username || url.password || url.hash) {
-    throw new Error('资源地址必须来自国服官方 HTTPS 域名。');
-  }
-  return url.href;
-}
+export { officialAssetUrl, parseManifest, validateLock } from './regions.mjs';
 
-export function parseManifest(manifest, manifestUrl) {
-  officialAssetUrl(manifestUrl);
-  const version = manifest?.version;
-  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) {
-    throw new Error('官方版本号无效。');
-  }
-  const url = officialAssetUrl(manifest?.platforms?.['windows-x86_64']?.url);
-  if (new URL(url).pathname.split('/').at(-1) !== `WuwaTappo-cn_${version}_x64-setup.exe`) {
-    throw new Error('官方清单必须提供与版本一致的国服安装包。');
-  }
-  const signature = manifest.platforms['windows-x86_64'].signature;
-  if (typeof signature !== 'string' || !signature.trim()) throw new Error('官方清单缺少安装包签名。');
-  return { schemaVersion: 1, region: 'CN', version, manifestUrl, installer: { url, signature } };
-}
-
-export function validateLock(lock) {
-  if (lock?.schemaVersion !== 1 || lock.region !== 'CN') throw new Error('资源锁必须是 schemaVersion 1 的国服配置。');
-  parseManifest({ version: lock.version, platforms: { 'windows-x86_64': lock.installer } }, lock.manifestUrl);
-  if (!/^[a-f0-9]{64}$/.test(lock.installer.sha256) || !Number.isSafeInteger(lock.installer.size) || lock.installer.size <= 0) {
-    throw new Error('资源锁缺少有效的 SHA-256 或文件大小。');
-  }
-  return lock;
-}
-
-export function verifyInstaller(bytes, lock) {
-  validateLock(lock);
-  if (bytes.length !== lock.installer.size) throw new Error('国服安装包大小不匹配，请重新下载锁定版本。');
+export function verifyInstaller(bytes, lock, region = 'cn') {
+  validateLock(lock, region);
+  if (bytes.length !== lock.installer.size) throw new Error('安装包大小不匹配，请重新下载锁定版本。');
   const sha256 = createHash('sha256').update(bytes).digest('hex');
-  if (sha256 !== lock.installer.sha256) throw new Error('国服安装包 SHA-256 不匹配，已停止构建。');
+  if (sha256 !== lock.installer.sha256) throw new Error('安装包 SHA-256 不匹配，已停止构建。');
   return { sha256, size: bytes.length };
 }
 
@@ -60,18 +32,21 @@ export function compareUpstream(current, latest) {
 
 async function fetchJson(url, fetcher) {
   const response = await fetcher(url, { redirect: 'error', signal: AbortSignal.timeout(30_000) });
+  if (response.redirected) throw new Error('拒绝官方请求重定向。');
   if (!response.ok) throw new Error(`读取官方配置失败：HTTP ${response.status}`);
   return response.json();
 }
 
-export async function discoverUpstream(fetcher = fetch) {
-  const config = await fetchJson(configUrl, fetcher);
-  if (config.code !== 0 || typeof config.data?.assets_host !== 'string') throw new Error('国服活动配置无效。');
-  const host = officialAssetUrl(config.data.assets_host);
-  if (new URL(host).pathname !== '/') throw new Error('国服资源根地址无效。');
-  const pointer = await fetchJson(new URL('/app/json-host/latest_host.json', host).href, fetcher);
-  const manifestUrl = officialAssetUrl(pointer.url);
-  return parseManifest(await fetchJson(manifestUrl, fetcher), manifestUrl);
+export async function discoverUpstream(fetcher = fetch, region = 'cn') {
+  const source = regionConfig(region);
+  const config = await fetchJson(source.configUrl, fetcher);
+  if (config.code !== 0 || typeof config.data?.assets_host !== 'string') throw new Error('活动配置无效。');
+  if (![source.assetsOrigin, source.assetsOrigin + '/'].includes(config.data.assets_host)) {
+    throw new Error('官方资源根地址无效。');
+  }
+  const pointer = await fetchJson(source.pointerUrl, fetcher);
+  const manifestUrl = validateManifestUrl(pointer.url, region);
+  return parseManifest(await fetchJson(manifestUrl, fetcher), manifestUrl, region);
 }
 
 async function exists(filename, files = fileOps) {
@@ -108,15 +83,15 @@ export function findSevenZip(explicit, environment = process.env) {
 }
 
 async function installerBytes(lock, options, work, files, fetcher) {
-  if (options.installer) return { filename: path.resolve(options.installer), bytes: await files.readFile(options.installer) };
+  if (options.installer) return { bytes: await files.readFile(options.installer) };
   const parts = new URL(lock.installer.url).pathname.split('/').filter(Boolean).map(encodeURIComponent);
   const filename = path.join(work, 'installers', ...parts);
-  if (!options.updateLock && await exists(filename, files)) return { filename, bytes: await files.readFile(filename) };
+  if (!options.updateLock && await exists(filename, files)) return { bytes: await files.readFile(filename) };
   const response = await fetcher(lock.installer.url, { redirect: 'error', signal: AbortSignal.timeout(300_000) });
-  if (!response.ok) throw new Error(`下载国服安装包失败：HTTP ${response.status}`);
+  if (response.redirected) throw new Error('拒绝官方请求重定向。');
+  if (!response.ok) throw new Error(`下载安装包失败：HTTP ${response.status}`);
   const bytes = Buffer.from(await response.arrayBuffer());
   return {
-    filename,
     bytes,
     persist: async () => {
       await files.mkdir(path.dirname(filename), { recursive: true });
@@ -125,11 +100,12 @@ async function installerBytes(lock, options, work, files, fetcher) {
   };
 }
 
-async function extractInstallerAssets({ projectRoot, installer, sevenzip, output }) {
+async function extractInstallerAssets({ projectRoot, installer, sevenzip, output, region }) {
   const result = spawnSync(process.execPath, [path.join(projectRoot, 'scripts/extract-assets.mjs'),
     '--installer', installer, '--sevenzip', sevenzip, '--output', output], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
   if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(`国服资源提取失败：${result.stderr.trim() || result.stdout.trim()}`);
+  if (result.status !== 0) throw new Error(`资源提取失败：${result.stderr.trim() || result.stdout.trim()}`);
+  readAssetModules(path.join(output, 'assets'), region);
   return result.stdout;
 }
 
@@ -138,17 +114,16 @@ export async function syncUpstream(options = {}, projectRoot = root, internals =
   const files = internals.files ?? fileOps;
   const fetcher = internals.fetch ?? fetch;
   const extract = internals.extract ?? extractInstallerAssets;
-  const lockPath = path.join(projectRoot, 'upstream-cn.json');
+  const { region, lockPath, work, frontend } = regionConfig(options.region, projectRoot);
   const currentText = await files.readFile(lockPath, 'utf8');
-  const current = validateLock(JSON.parse(currentText));
-  const latest = options.check || options.updateLock ? await discoverUpstream(fetcher) : current;
+  const current = validateLock(JSON.parse(currentText), region);
+  const latest = options.check || options.updateLock ? await discoverUpstream(fetcher, region) : current;
   const comparison = compareUpstream(current, latest);
   if (options.check) return comparison;
   const target = options.updateLock ? latest : current;
   const sevenzip = findSevenZip(options.sevenzip);
-  const work = path.join(projectRoot, '.work');
   const installer = await installerBytes(target, options, work, files, fetcher);
-  const { filename, bytes } = installer;
+  const { bytes } = installer;
   let nextLock = target;
   if (options.updateLock) {
     const sha256 = createHash('sha256').update(bytes).digest('hex');
@@ -159,19 +134,21 @@ export async function syncUpstream(options = {}, projectRoot = root, internals =
     }
     nextLock = { ...target, installer: { ...target.installer, sha256, size: bytes.length } };
   }
-  verifyInstaller(bytes, nextLock);
-  if (installer.persist) await installer.persist();
+  verifyInstaller(bytes, nextLock, region);
   await files.mkdir(work, { recursive: true });
   const staging = await files.mkdtemp(path.join(work, 'upstream-'));
   const output = path.join(staging, 'frontend');
-  const frontend = path.join(projectRoot, 'frontend');
   const backup = path.join(staging, 'previous-frontend');
   const reportPath = path.join(work, 'upstream-extraction.json');
   const lockText = options.updateLock ? `${JSON.stringify(nextLock, null, 2)}\n` : null;
   let keepStaging = false;
   try {
-    const stdout = await extract({ projectRoot, installer: filename, sevenzip, output });
+    // Extract exactly the verified bytes, even if the source file changes.
+    const filename = path.join(staging, 'installer.exe');
+    await files.writeFile(filename, bytes);
+    const stdout = await extract({ projectRoot, installer: filename, sevenzip, output, region });
     const extracted = JSON.parse(stdout);
+    if (installer.persist) await installer.persist();
     const result = { ...comparison, version: target.version, region: target.region, files: extracted.count, staticReferences: extracted.staticReferences };
     const hadFrontend = await exists(frontend, files);
     const oldReport = await readReport(reportPath, files);
@@ -210,7 +187,7 @@ export async function syncUpstream(options = {}, projectRoot = root, internals =
       } catch (restoreError) { failures.push(`恢复旧 frontend 失败：${restoreError.message}`); }
       if (failures.length) {
         keepStaging = true;
-        throw new Error(`${error.message}；回滚未完成：${failures.join('；')}。旧 frontend、upstream-cn.json 与提取报告备份保留在 ${staging}，请手动恢复。`, { cause: error });
+        throw new Error(`${error.message}；回滚未完成：${failures.join('；')}。旧 frontend、${path.basename(lockPath)} 与提取报告备份保留在 ${staging}，请手动恢复。`, { cause: error });
       }
       throw error;
     }
@@ -220,8 +197,9 @@ export async function syncUpstream(options = {}, projectRoot = root, internals =
   }
 }
 
-export function parseOptions(args) {
-  const options = {};
+export function parseOptions(argv) {
+  const { region, rest: args } = parseRegion(argv);
+  const options = region ? { region } : {};
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === '--check') options.check = true;
