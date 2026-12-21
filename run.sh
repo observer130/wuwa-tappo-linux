@@ -7,12 +7,25 @@
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BIN="$DIR/bin/wuwatappo-linux"
-if [[ ! -x "$BIN" ]]; then
-  BIN="$DIR/src-tauri/target/release/wuwatappo-linux"
+# The package step fixes this value. A source checkout can select either build.
+REGION=source
+if [[ "$REGION" == source ]]; then
+  REGION=cn
+  if [[ "${1:-}" == --region ]]; then REGION="${2:?missing region}"; shift 2; fi
+fi
+case "$REGION" in
+  cn) EXE=wuwatappo-linux; TARGET=src-tauri/target ;;
+  global) EXE=wuwatappo-global-linux; TARGET=src-tauri/target/global ;;
+  *) echo "Invalid region" >&2; exit 1 ;;
+esac
+
+if (( $# )); then echo "Unexpected launcher arguments" >&2; exit 1; fi
+BIN="$DIR/bin/$EXE"
+if [[ -x "$DIR/$TARGET/release/$EXE" ]]; then
+  BIN="$DIR/$TARGET/release/$EXE"
 fi
 if [[ ! -x "$BIN" ]]; then
-  echo "wuwa-tappo: binary not found. Download a release, or build with 'npm run package'." >&2
+  echo "wuwa-tappo: binary not found. Download a release, or build with 'npm run build -- --region $REGION'." >&2
   exit 1
 fi
 
@@ -27,7 +40,7 @@ else
 fi
 exec 9>"$LOCK"
 if ! flock -n 9; then
-  echo "Wuwa Tappo is already running."
+  echo "Wuwa Tappo is already running. Quit the active CN or GLOBAL instance before switching regions."
   exit 0
 fi
 
@@ -43,7 +56,8 @@ if ! id -nG | tr ' ' '\n' | grep -qx input \
   rm -f "$STARTED"
   # newgrp starts a fresh shell: restate the working directory and the X11
   # environment instead of relying on what this shell exported.
-  if newgrp input -c "cd \"$DIR\" && : > \"$STARTED\" && GDK_BACKEND=x11 WEBKIT_FORCE_COMPOSITING_MODE=1 exec \"$BIN\" 9>&-"; then
+  export DIR STARTED BIN
+  if newgrp input -c 'cd "$DIR" && : > "$STARTED" && GDK_BACKEND=x11 WEBKIT_FORCE_COMPOSITING_MODE=1 exec "$BIN" 9>&-'; then
     rm -f "$STARTED"
     exit 0
   else

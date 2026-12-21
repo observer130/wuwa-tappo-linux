@@ -53,6 +53,52 @@ test('mismatched build selectors fail before staging or Cargo embedding', () => 
   }
 });
 
+test('side-by-side menu install, launch and uninstall keep desktop files and user data separate', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'wuwa-install-test-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const tools = path.join(home, 'tools');
+  await mkdir(tools);
+  for (const [name, body] of Object.entries({
+    getent: 'if [ "$1" = passwd ]; then echo "fixture:x:1000:1000::${HOME}:/bin/sh"; else echo "input:x:99:fixture"; fi',
+    id: 'echo "fixture input"', 'update-desktop-database': 'exit 0', sudo: 'exit 93',
+  })) await writeFile(path.join(tools, name), '#!/bin/sh\n' + body, { mode: 0o755 });
+  const env = { ...process.env, PATH: tools + ':' + process.env.PATH, HOME: home, USER: 'fixture',
+    SUDO_USER: '', XDG_RUNTIME_DIR: home };
+  for (const script of ['run.sh', 'install.sh']) await copyFile(script, path.join(home, script));
+  const run = (...args) => {
+    const result = spawnSync('bash', args, { cwd: home, env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  const desktop = region => path.join(home, '.local/share/applications',
+    region === 'cn' ? 'wuwa-tappo-linux.desktop' : 'wuwa-tappo-global-linux.desktop');
+  const icon = region => path.join(home, '.local/share/icons/hicolor/256x256/apps',
+    path.basename(desktop(region), '.desktop') + '.png');
+  for (const region of ['cn', 'global']) await writeFile(path.join(home, `upstream-${region}.json`), '{}');
+  for (const region of ['cn', 'global']) {
+    const config = buildConfig(region);
+    const dir = path.join(home, path.relative(process.cwd(), config.target), 'release');
+    const icons = path.join(home, path.relative(process.cwd(), config.icons));
+    await mkdir(dir, { recursive: true });
+    await mkdir(icons, { recursive: true });
+    await writeFile(path.join(icons, '128x128.png'), region);
+    await writeFile(path.join(dir, config.binary), '#!/bin/sh\necho ' + region, { mode: 0o755 });
+    run('install.sh', '--region', region);
+    const entry = await readFile(desktop(region), 'utf8');
+    assert.ok(entry.includes('StartupWMClass=' + config.binary));
+    assert.ok(entry.includes('Name=' + config.productName));
+    assert.ok(entry.includes(`Exec="${home}/run.sh" --region ${region}`));
+    assert.equal(await readFile(icon(region), 'utf8'), region);
+    assert.equal(run('run.sh', '--region', region).trim(), region);
+  }
+  const cn = await readFile(desktop('cn'), 'utf8');
+  run('install.sh', '--region', 'global', '--uninstall');
+  assert.equal(await readFile(desktop('cn'), 'utf8'), cn);
+  assert.equal(await readFile(icon('cn'), 'utf8'), 'cn');
+  await assert.rejects(readFile(desktop('global')), /ENOENT/);
+  await assert.rejects(readFile(icon('global')), /ENOENT/);
+});
+
 test('official locale refresh keeps the selected main window title', () => {
   const source = 'const t=i18n.global.t("native_window_title"),n=APP_DISPLAY_NAME.trim()||(typeof t=="string"?t.trim():"");if(n)try{await e.setTitle(n)}';
   for (const region of ['cn', 'global']) {
