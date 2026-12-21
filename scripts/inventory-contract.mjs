@@ -4,7 +4,8 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
-const upstreamLock = JSON.parse(fs.readFileSync(new URL('../upstream-cn.json', import.meta.url), 'utf8'));
+import { contractArguments, regionConfig, validateLock } from './regions.mjs';
+
 const require = createRequire(import.meta.url);
 const { parse } = require('acorn');
 const unknown = Symbol('unknown');
@@ -282,11 +283,15 @@ function readApplicationMetadata(modules) {
   const config = router?.type === 'CallExpression' ? router.arguments[0] : null;
   const routeList = config?.properties?.find(property => property.key?.name === 'routes')?.value;
   if (routeList?.type !== 'ArrayExpression') throw new Error('Expected router routes array');
+  const routeImports = new Set();
   const routes = routeList.elements.map(route => {
     const properties = Object.fromEntries(route.properties.map(property => [property.key.name ?? property.key.value, property.value]));
     const imports = [];
     function collectImports(node) {
-      if (node.type === 'ImportExpression' && node.source.type === 'Literal') imports.push(path.basename(node.source.value));
+      if (node.type === 'ImportExpression' && node.source.type === 'Literal') {
+        routeImports.add(node);
+        imports.push(path.basename(node.source.value));
+      }
       for (const child of children(node)) collectImports(child);
     }
     collectImports(properties.component);
@@ -298,8 +303,40 @@ function readApplicationMetadata(modules) {
     entry, appRegion, clickCacheEnvironment, routes,
     displayName: typeof valueOf('APP_DISPLAY_NAME') === 'string' ? valueOf('APP_DISPLAY_NAME') : null,
     defaultPosition: defaultPosition ? staticValue(defaultPosition, entry.root) : null,
-    installerFiles: new Set(routes.filter(route => route.name === 'installer' || route.name === 'uninstaller').flatMap(route => route.imports)),
+    installerFiles: installerOnlyModules(modules, entry, routes, routeImports),
   };
+}
+
+// Route imports are separate roots. Shared modules (including the entry
+// imported back by lazy chunks) must retain runtime coverage.
+function installerOnlyModules(modules, entry, routes, routeImports) {
+  const dependencies = new Map();
+  for (const { file, ast } of modules.values()) {
+    const imports = new Set();
+    function visit(node) {
+      if (routeImports.has(node)) return;
+      if (['ImportDeclaration', 'ImportExpression', 'ExportAllDeclaration', 'ExportNamedDeclaration'].includes(node.type)
+          && typeof node.source?.value === 'string') {
+        imports.add(path.basename(node.source.value));
+      }
+      for (const child of children(node)) visit(child);
+    }
+    visit(ast);
+    dependencies.set(file, imports);
+  }
+  const desktop = new Set([entry.file]);
+  const installer = new Set();
+  for (const route of routes) {
+    const roots = ['installer', 'uninstaller'].includes(route.name) ? installer : desktop;
+    for (const file of route.imports) roots.add(file);
+  }
+  for (const reachable of [desktop, installer]) {
+    for (const file of reachable) {
+      for (const dependency of dependencies.get(file) ?? []) reachable.add(dependency);
+    }
+  }
+  for (const file of desktop) installer.delete(file);
+  return installer;
 }
 
 function expressionSchema(node, module, depth = 0) {
@@ -386,7 +423,8 @@ export function assetSha256(directory) {
   return digest.digest('hex');
 }
 
-export function inventoryAssets(assetDirectory) {
+export function readAssetModules(assetDirectory, regionName) {
+  const config = regionConfig(regionName);
   const modules = new Map();
   for (const file of fs.readdirSync(assetDirectory).filter(file => file.endsWith('.js')).sort()) {
     const source = fs.readFileSync(path.join(assetDirectory, file), 'utf8');
@@ -400,6 +438,16 @@ export function inventoryAssets(assetDirectory) {
   }
   for (const module of modules.values()) module.root.modules = modules;
   const metadata = readApplicationMetadata(modules);
+  if (metadata.appRegion !== regionName.toUpperCase() || metadata.clickCacheEnvironment !== config.environment) {
+    throw new Error(`入口区域或计数环境不匹配，预期 ${regionName.toUpperCase()} / ${config.environment}。`);
+  }
+  return { modules, metadata };
+}
+
+export function inventoryAssets(assetDirectory, regionName = 'cn', projectRoot) {
+  const config = regionConfig(regionName, projectRoot);
+  const upstreamLock = validateLock(JSON.parse(fs.readFileSync(config.lockPath, 'utf8')), regionName);
+  const { modules, metadata } = readAssetModules(assetDirectory, regionName);
   const { installerFiles } = metadata;
   const commandContracts = commandContractsFor(metadata.clickCacheEnvironment);
   const commandMap = new Map(), eventMap = new Map(), dynamic = [], aliases = [];
@@ -453,8 +501,6 @@ export function inventoryAssets(assetDirectory) {
   for (const entry of eventMap.values()) Object.assign(entry, nativeEventContracts[entry.name] || {
     payload: { type: 'opaque', evidence: 'Forwarded between frontend windows; callSites retain producer expression and consumer field reads.' },
   });
-  // Only the GLOBAL build carries the deep-link OAuth route; upstream-cn.json
-  // pins the CN bundle, where both lookups miss and the scheme stays absent.
   const authCallbackScheme = commandMap.has('plugin:deep-link|get_current') && eventMap.has('deep-link://new-url')
     ? staticValue({ type: 'CallExpression', callee: { type: 'Identifier', name: 'getOverseasAuthScheme' }, arguments: [] }, metadata.entry.root)
     : null;
@@ -487,9 +533,11 @@ export function inventoryAssets(assetDirectory) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  const directory = process.argv[2] || new URL('../frontend/assets/', import.meta.url).pathname;
-  const destination = process.argv[3] || new URL('../tests/contracts.json', import.meta.url).pathname;
-  const inventory = inventoryAssets(directory);
-  fs.writeFileSync(destination, JSON.stringify(inventory, null, 2) + '\n');
-  console.log(`${inventory.commands.length} commands, ${inventory.events.length} named events, ${inventory.dynamicCalls.length} dynamic call sites -> ${destination}`);
+  const { region, assetDirectory, snapshotPath } = contractArguments(process.argv.slice(2));
+  const other = regionConfig(region === 'cn' ? 'global' : 'cn');
+  if ([other.lockPath, regionConfig(region).lockPath].includes(snapshotPath)) throw new Error('不能覆盖来源锁。');
+  if (snapshotPath === other.snapshotPath) throw new Error('不能覆盖另一区的契约快照。');
+  const inventory = inventoryAssets(assetDirectory, region);
+  fs.writeFileSync(snapshotPath, JSON.stringify(inventory, null, 2) + '\n');
+  console.log(`${inventory.commands.length} commands, ${inventory.events.length} named events, ${inventory.dynamicCalls.length} dynamic call sites -> ${snapshotPath}`);
 }

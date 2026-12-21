@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { inventoryAssets } from './inventory-contract.mjs';
 
-export const DEFAULT_ASSET_DIRECTORY = fileURLToPath(new URL('../frontend/assets/', import.meta.url));
-export const DEFAULT_SNAPSHOT_PATH = fileURLToPath(new URL('../tests/contracts.json', import.meta.url));
+import { contractArguments, regionConfig } from './regions.mjs';
+
+export const { assetDirectory: DEFAULT_ASSET_DIRECTORY, snapshotPath: DEFAULT_SNAPSHOT_PATH } = regionConfig();
 
 const TOP_LEVEL_SECTIONS = [
   'schemaVersion', 'sourceApplication', 'runtimeConstants', 'bootContract',
@@ -347,7 +348,7 @@ function ensureAssetDirectory(assetDirectory) {
     stat = fs.statSync(assetDirectory);
   } catch (error) {
     if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
-      throw new Error(`未找到官方前端资源目录：${assetDirectory}\n请先按 docs/building.md 获取官方前端资源到 frontend/assets，再运行 npm run contract:check。`);
+      throw new Error(`未找到官方前端资源目录：${assetDirectory}\n请先按 docs/building.md 获取官方前端资源到对应区域目录，再运行 npm run contract:check。`);
     }
     throw new Error(`无法读取官方前端资源目录 ${assetDirectory}：${error.message}`);
   }
@@ -360,7 +361,7 @@ function readSnapshot(snapshotPath) {
     text = fs.readFileSync(snapshotPath, 'utf8');
   } catch (error) {
     if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
-      throw new Error(`未找到契约快照：${snapshotPath}\n请先运行 npm run inventory 生成契约快照。`);
+      throw new Error(`未找到契约快照：${snapshotPath}\n请检查选区和快照路径。`);
     }
     throw new Error(`无法读取契约快照 ${snapshotPath}：${error.message}`);
   }
@@ -374,14 +375,14 @@ function readSnapshot(snapshotPath) {
   return snapshot;
 }
 
-export function verifyContract({ assetDirectory = DEFAULT_ASSET_DIRECTORY, snapshotPath = DEFAULT_SNAPSHOT_PATH } = {}) {
+export function verifyContract({ region = 'cn', assetDirectory = regionConfig(region).assetDirectory, snapshotPath = regionConfig(region).snapshotPath } = {}) {
   ensureAssetDirectory(assetDirectory);
   const snapshot = readSnapshot(snapshotPath);
   let inventory;
   try {
-    inventory = JSON.parse(JSON.stringify(inventoryAssets(assetDirectory)));
+    inventory = JSON.parse(JSON.stringify(inventoryAssets(assetDirectory, region)));
   } catch (error) {
-    throw new Error(`无法从官方前端资源生成契约盘点（${assetDirectory}）：${error.message}\n请确认 frontend/assets 已按 docs/building.md 提取，并与 upstream-cn.json 锁定的官方前端一致。`);
+    throw new Error(`无法从官方前端资源生成契约盘点（${assetDirectory}）：${error.message}\n请确认 资源已按 docs/building.md 提取，并与 upstream-${region}.json 锁定的官方前端一致。`);
   }
   const differences = compareContracts(snapshot, inventory);
   return {
@@ -393,17 +394,9 @@ export function verifyContract({ assetDirectory = DEFAULT_ASSET_DIRECTORY, snaps
   };
 }
 
-function parseArguments(argv) {
-  if (argv.length > 2) throw new Error('用法：node scripts/verify-contract.mjs [官方前端 assets 目录] [契约快照路径]');
-  return {
-    assetDirectory: argv[0] ? path.resolve(argv[0]) : DEFAULT_ASSET_DIRECTORY,
-    snapshotPath: argv[1] ? path.resolve(argv[1]) : DEFAULT_SNAPSHOT_PATH,
-  };
-}
-
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   try {
-    const result = verifyContract(parseArguments(process.argv.slice(2)));
+    const result = verifyContract(contractArguments(process.argv.slice(2)));
     if (result.ok) {
       console.log(formatInventorySummary(result.inventory));
     } else {
@@ -412,7 +405,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
       console.error('');
       console.error(result.report);
       console.error('');
-      console.error('请先确认官方前端来源；确认资源更新后运行 npm run inventory（或 node scripts/inventory-contract.mjs [assets 目录] [快照路径]）重新生成 tests/contracts.json。');
+      console.error('请先确认官方前端来源；确认资源更新后运行 npm run inventory -- --region <cn|global> 重新生成对应快照。');
       process.exitCode = 1;
     }
   } catch (error) {
