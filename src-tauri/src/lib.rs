@@ -1,6 +1,12 @@
+#[cfg(wuwa_global)]
+mod auth_callback;
 mod geometry;
 mod input;
+mod interaction;
+mod ipc;
 mod layout;
+mod lifecycle;
+mod logging;
 mod menu;
 mod pointer;
 mod shape;
@@ -13,77 +19,57 @@ mod windows;
 
 use tauri::{
     ipc::{Invoke, InvokeBody},
-    Emitter, Listener, Manager,
+    Manager,
 };
-
-const SYSTEM_COMMANDS: &[&str] = &[
-    "write_app_log",
-    "get_track_os_info",
-    "get_boot_diagnostics",
-    "check_app_update",
-    "is_devtools_hotkeys_build",
-    "is_internal_testing_build",
-    "is_elevated_autostart_enabled",
-    "set_elevated_autostart",
-    "open_app_log_dir",
-];
 
 fn handle(invoke: Invoke) -> bool {
     let command = invoke.message.command().to_string();
-    if windows::COMMANDS.contains(&command.as_str()) || SYSTEM_COMMANDS.contains(&command.as_str())
-    {
-        let args = match invoke.message.payload() {
-            InvokeBody::Json(value) => value.clone(),
-            InvokeBody::Raw(_) => {
-                invoke
-                    .resolver
-                    .reject("Native commands require JSON arguments");
-                return true;
-            }
-        };
-        let app = invoke.message.webview().app_handle().clone();
-        let label = invoke.message.webview().label().to_string();
-        if SYSTEM_COMMANDS.contains(&command.as_str()) {
+    let Some(spec) = ipc::find(&command) else {
+        return false;
+    };
+    let label = invoke.message.webview().label().to_string();
+    if let Err(error) = spec.authorize(&label) {
+        invoke.resolver.reject(error);
+        return true;
+    }
+    if spec.strategy() == ipc::Strategy::Tauri {
+        return ipc::dispatch_tauri(invoke);
+    }
+    let args = match invoke.message.payload() {
+        InvokeBody::Json(value) => value.clone(),
+        InvokeBody::Raw(_) => {
+            invoke
+                .resolver
+                .reject("Native commands require JSON arguments");
+            return true;
+        }
+    };
+    let app = invoke.message.webview().app_handle().clone();
+    match spec.strategy() {
+        ipc::Strategy::Blocking => {
             invoke.resolver.respond_async(async move {
                 tauri::async_runtime::spawn_blocking(move || {
-                    system::dispatch(&app, &command, &args)
-                        .unwrap_or_else(|| Err(format!("Unhandled system command {command}")))
+                    spec.dispatch_json(&app, &label, &args)
                 })
                 .await
                 .map_err(|error| tauri::ipc::InvokeError::from(error.to_string()))?
                 .map_err(tauri::ipc::InvokeError::from)
             });
-        } else {
+        }
+        ipc::Strategy::MainThread => {
             let handle = app.clone();
             let resolver = invoke.resolver;
             let fallback = resolver.clone();
             if let Err(error) = app.run_on_main_thread(move || {
-                let result = windows::dispatch(&handle, &label, &command, &args);
+                let result = spec.dispatch_json(&handle, &label, &args);
                 resolver.respond(result.map_err(tauri::ipc::InvokeError::from));
             }) {
                 fallback.reject(error.to_string());
             }
         }
-        return true;
+        ipc::Strategy::Tauri => unreachable!(),
     }
-    let handler: fn(Invoke) -> bool = tauri::generate_handler![
-        storage::load_key_press_count,
-        storage::save_key_press_count,
-        storage::load_cumulative_click_count,
-        storage::save_cumulative_click_count,
-        storage::load_reset_click_archive,
-        system::run_network_diagnostics,
-        shortcuts::get_app_shortcuts,
-        shortcuts::set_app_shortcuts,
-        shortcuts::set_shortcut_capture,
-        input::get_input_status,
-        input::request_input_access,
-        input::resume_input_monitor,
-        socket::native_ws_connect,
-        socket::native_ws_send,
-        socket::native_ws_close,
-    ];
-    handler(invoke)
+    true
 }
 
 /// rustls 0.23 requires a process-level crypto provider. tokio-tungstenite
@@ -96,13 +82,26 @@ pub(crate) fn install_crypto_provider() {
 }
 
 pub fn run() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--build-info")) {
+        println!("{}", env!("WUWA_MARKER"));
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--auth-callback")) {
+        #[cfg(wuwa_global)]
+        if auth_callback::forward().is_ok() {
+            return;
+        }
+        eprintln!("Cannot deliver login callback. Check the GLOBAL installation and quit any CN instance.");
+        std::process::exit(1);
+    }
+    gtk::glib::set_prgname(Some(env!("WUWA_BINARY")));
     install_crypto_provider();
     // This lock covers direct binary launches and desktop entries that bypass
     // run.sh. Keep the guard alive until the event loop exits.
     let instance_lock = single_instance::SharedLock::new(match single_instance::acquire() {
         Ok(Some(lock)) => lock,
         Ok(None) => {
-            eprintln!("Wuwa Tappo is already running.");
+            eprintln!("Wuwa Tappo is already running. Quit the active CN or GLOBAL instance before switching regions.");
             return;
         }
         Err(error) => {
@@ -110,21 +109,37 @@ pub fn run() {
             return;
         }
     });
-    // Tauri's update restart spawns the replacement process just before this
-    // one exits. Release the lock first so the new process can acquire it.
-    let exit_lock = instance_lock.clone();
-
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(wuwa_global)]
+    let builder = match auth_callback::bind() {
+        Ok(listener) => builder.plugin(auth_callback::plugin(listener)),
+        Err(_) => {
+            eprintln!("Cannot secure GLOBAL login socket.");
+            return;
+        }
+    };
+    let app = builder
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_process::init())
         .manage(windows::WindowState::default())
-        .manage(instance_lock.clone())
+        .manage(instance_lock)
+        .manage(lifecycle::Lifecycle::default())
         .manage(input::InputMonitor::new())
         .manage(socket::SocketState::default())
         .invoke_handler(handle)
         .setup(|app| {
+            if app.config().identifier != env!("WUWA_IDENTIFIER")
+                || app.package_info().name != env!("WUWA_TITLE")
+            {
+                return Err("Embedded Tauri identity mismatch".into());
+            }
             let handle = app.handle().clone();
+            // Start the bounded background log writer before the first
+            // startup diagnostic or reset message so nothing is lost to an
+            // uninitialized log directory.
+            if let Err(error) = logging::init(&handle) {
+                eprintln!("Could not initialize logging: {error}");
+            }
             let data_dir = app.path().app_data_dir()?;
             // The login token lives in WebKit's localstorage beneath this
             // directory. Tighten it before WebKit or the counters create files,
@@ -136,7 +151,9 @@ pub fn run() {
             // is asynchronous and the WebView can write caches until the restart.
             // Finish the reset here, before any WebView exists, so a slow disk
             // cannot leave login state or click cache behind.
-            match storage::complete_pending_reset(&data_dir) {
+            shortcuts::setup(&handle)?;
+            let counters = storage::CounterStore::new(data_dir.join("counters.json"));
+            match counters.recover_reset(&data_dir, || shortcuts::reset(&handle)) {
                 Ok(true) => {
                     let _ = system::write_message(
                         &handle,
@@ -145,27 +162,13 @@ pub fn run() {
                     );
                 }
                 Ok(false) => {}
-                Err(error) => eprintln!("Could not finish a pending local reset: {error}"),
+                Err(error) => return Err(format!("Could not recover local data: {error}").into()),
             }
-            app.manage(storage::CounterStore::new(data_dir.join("counters.json")));
+            app.manage(counters);
             menu::setup(&handle)?;
-            shortcuts::setup(&handle)?;
-            app.manage(system::start_network_monitor(handle.clone())?);
             windows::setup(&handle)?;
-            // The official frontend asks the host to flush click counts and to
-            // close its socket before quitting, then waits for the matching
-            // `done` events. The counters themselves live in the webview and
-            // are persisted by the frontend whenever a click report succeeds,
-            // so acknowledge the flush instead of letting the webview time out.
-            let persist = handle.clone();
-            handle.listen("cat-persist-clicks-before-exit", move |_| {
-                let _ = persist.emit("cat-persist-clicks-done", ());
-            });
-            let disconnect = handle.clone();
-            handle.listen("cat-disconnect-socket-before-exit", move |_| {
-                socket::shutdown(&disconnect);
-                let _ = disconnect.emit("cat-disconnect-socket-done", ());
-            });
+            // The main WebView emits both exit acknowledgements after its
+            // async handlers finish. Native cleanup runs after exit_app.
             if let Err(error) = input::start(handle.clone()) {
                 eprintln!("Global input unavailable: {error}");
             }
@@ -181,16 +184,8 @@ pub fn run() {
     };
     app.run(move |app, event| {
         if let tauri::RunEvent::Exit = event {
-            socket::shutdown(app);
-            if let Some(monitor) = app.try_state::<system::SystemMonitor>() {
-                if let Err(error) = monitor.stop() {
-                    eprintln!("Network monitor shutdown failed: {error}");
-                }
-            }
-            if let Err(error) = app.state::<input::InputMonitor>().stop() {
-                eprintln!("Input shutdown failed: {error}");
-            }
-            exit_lock.release();
+            lifecycle::shutdown(app);
+            logging::shutdown();
         }
     });
 }

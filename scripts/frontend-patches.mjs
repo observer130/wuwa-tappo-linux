@@ -76,11 +76,17 @@ export const RELAUNCH_SOURCE = 'async function relaunch(){await invoke("plugin:p
 // The process plugin restarts from the Tauri main thread, which tears down
 // WebKitGTK synchronously and freezes the app. Route the relaunch through a
 // native command that spawns the next process before this one exits.
-export function patchRelaunch(source) {
-  if (source.split(RELAUNCH_SOURCE).length !== 2) {
+export const RELAUNCH_SOURCES = {
+  cn: RELAUNCH_SOURCE,
+  global: 'async function relaunch(){await invoke$1("plugin:process|restart")}',
+};
+
+export function patchRelaunch(source, region = 'cn') {
+  const anchor = RELAUNCH_SOURCES[region];
+  if (source.split(anchor).length !== 2) {
     throw new Error('Original plugin process relaunch changed; reconcile the restart path before building.');
   }
-  return source.replace(RELAUNCH_SOURCE, 'async function relaunch(){await invoke("restart_app")}');
+  return source.replace(anchor, () => anchor.replace('plugin:process|restart', 'restart_app'));
 }
 
 export const SESSION_RESTORE_SOURCE = 'function cn(e={}){return Z(),P("infoToken")?I||(I=(async()=>{try{const n=P("infoToken");return await Ie(),!le&&n&&P("infoToken")===n&&(le=!0,await de(!0)),e.emitLoginSuccess!==!1&&window.dispatchEvent(new CustomEvent("cat-auth-login-success")),!0}catch(n){return console.error("根据 infoToken 恢复登录态失败:",n),l("auth:session_restore_failed"),o("AUTH","operation_failed",{stage:"session_restore",reason_code:S(n)},"warn"),!1}finally{I=null}})(),I):Promise.resolve(!1)}';
@@ -97,7 +103,14 @@ export function patchSessionRestore(source) {
   return source.replace(SESSION_RESTORE_SOURCE, replacement);
 }
 
-export function patchAbout(source) {
+export const GLOBAL_PORT_LABELS = {
+  en: 'Unofficial community port', tw: '非官方社群移植版', jp: '非公式コミュニティ移植版',
+  kr: '비공식 커뮤니티 이식판', fr: 'Portage communautaire non officiel',
+  de: 'Inoffizielle Portierung der Community', es: 'Adaptación no oficial de la comunidad',
+  pt: 'Adaptação não oficial da comunidade', th: 'เวอร์ชันดัดแปลงโดยชุมชนอย่างไม่เป็นทางการ',
+};
+
+export function patchAbout(source, region = 'cn') {
   const headings = [...source.matchAll(/<h2 (data-v-[a-f0-9]+)>系统配置<\/h2>/g)];
   if (headings.length !== 1) {
     throw new Error('Original About system section changed; reconcile the Linux build information before building.');
@@ -108,6 +121,16 @@ export function patchAbout(source) {
     throw new Error('Original remote About content changed; reconcile the Linux build information before building.');
   }
   const [remote, computed] = remotes[0];
+  if (region === 'global') {
+    if (source.split('s=f(()=>String(C.value))').length !== 2) throw new Error('GLOBAL About locale changed');
+    const banner = `<section class="about-section" ${scope}><h2 ${scope}>Wuwa Tappo GLOBAL Linux</h2><p ${scope}>`;
+    return source.replace(heading, `<h3 ${scope}>Windows</h3>`)
+      .replace(remote, `t=${computed}(()=>{
+        const labels=${JSON.stringify(GLOBAL_PORT_LABELS)};
+        const html=k("about_content")?String(v("about_content")).trim():"";
+        return ${JSON.stringify(banner)}+(labels[s.value]||labels.en)+"</p></section>"+html.replace("系统配置","Windows")
+      })`);
+  }
   const info = `<h2 ${scope}>Linux 社区移植版</h2><p ${scope}>Wuwa Tappo CN Linux · 非官方移植 ·</p>`;
   const banner = `<section class="about-section" ${scope}>${info}</section>`;
   return source
@@ -160,4 +183,66 @@ export function patchPetCursor(source) {
   // covers the dock padding as well; every element in it resolves to the kind
   // the frontend last commanded, and `auto` until the first command arrives.
   return `${trimmed}\n${PET_CURSOR_MARKER}\nhtml{--wuwa-pet-cursor:auto}\n.pet-dock,.pet-dock *{cursor:var(--wuwa-pet-cursor,auto)}\n`;
+}
+
+// The router resets the native main title on startup and on locale changes.
+export function patchMainTitle(source, productName) {
+  const anchor = 'const t=i18n.global.t("native_window_title"),n=APP_DISPLAY_NAME.trim()||(typeof t=="string"?t.trim():"");if(n)try{await e.setTitle(n)}';
+  if (source.split(anchor).length !== 2) throw new Error('Expected one main window title sync.');
+  return source.replace(anchor, () => anchor.replace('e.setTitle(n)', `e.setTitle(${JSON.stringify(productName)})`));
+}
+
+export const GLOBAL_BIND = 'bound=!0;try{const t=await getCurrent();t?.length&&handleRawUrls(t)}catch(t){console.warn("[overseas-auth] getCurrent failed:",t)}try{unlisten=await onOpenUrl(t=>{handleRawUrls(t)})}';
+export const GLOBAL_RESTORE = 'const t=getCookie("infoToken");return await hydrateAuthStoreFromCookies(),!startupRenewAttempted&&t&&getCookie("infoToken")===t';
+
+export function patchGlobalAuth(source) {
+  for (const anchor of [GLOBAL_BIND, GLOBAL_RESTORE]) {
+    if (source.split(anchor).length !== 2) throw new Error('GLOBAL auth anchor changed or duplicated');
+  }
+  // Treat the public event only as a wakeup. Drain twice to close the
+  // get_current/listen race, keeping state validation in the official handler.
+  return source.replace(GLOBAL_BIND, `bound=!0;
+    const drain=async()=>{
+      try {const urls=await getCurrent();if(urls?.length)await handleRawUrls(urls)}
+      catch {console.warn("[overseas-auth] callback unavailable")}
+    };
+    await drain();
+    try {unlisten=await onOpenUrl(drain);await drain()}`)
+    .replace(GLOBAL_RESTORE, `const t=getCookie("infoToken");
+      for(let attempt=0;;attempt++){
+        if(!t||getCookie("infoToken")!==t)return false;
+        try {await hydrateAuthStoreFromCookies();break}
+        catch(error){
+          if(attempt>=2||parseApiErrorCode(error)!=null||!["network_error","timeout"].includes(diagnosticErrorCode(error)))throw error;
+          await new Promise(resolve=>setTimeout(resolve,1000*(attempt+1)));
+        }
+      }
+      return !startupRenewAttempted&&t&&getCookie("infoToken")===t`);
+}
+
+// The official diagnostics also fetch resources after a native rejection.
+// Keep that fallback on the verified region's pointer and refuse redirects.
+export function patchNetworkDiagnostics(source, config) {
+  const api = new URL(config.configUrl).origin;
+  const host = 'const n=new URL(t.data.assets_host.trim());return n.protocol!=="https:"||n.username||n.password||n.port&&n.port!=="443"?void 0:safeUrl(n.href)';
+  const fetch = 'const g=await fetch(n,{signal:r.signal,cache:"no-store",credentials:"omit",headers:t==="api"&&PRE_RELEASE_ENABLED?';
+  for (const anchor of [host, fetch, `ApiHost="${api}"`, `function fallbackResourceUrl(){return"${config.pointerUrl}"}`]) {
+    if (source.split(anchor).length !== 2) throw new Error('Regional diagnostic anchor changed or duplicated');
+  }
+  return source.replace(host, `const origin="${config.assetsOrigin}";
+    return [origin,origin+"/",origin+":443",origin+":443/"].includes(t.data.assets_host)?origin:void 0`)
+    .replace(fetch, fetch.replace('signal:r.signal', 'redirect:"error",signal:r.signal'));
+}
+
+export function verifySocketTarget(modules, config) {
+  const origin = new URL(config.configUrl).origin;
+  const anchors = [
+    `function dw(o){if(o)return o;const a="${origin}".trim();return a||""}`,
+    'const D=dw(o.wsUrl),J=cn("infoToken"),ae=o.socketPath??"/socket.io"',
+    'path:ae,transports:["websocket"],upgrade:!1,query:fe,forceNew:!0',
+  ];
+  const matches = [...modules].filter(source => source.includes(anchors[1]));
+  if (matches.length !== 1 || anchors.some(anchor => matches[0].split(anchor).length !== 2)) {
+    throw new Error('Regional Socket.IO endpoint or transport changed');
+  }
 }

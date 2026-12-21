@@ -1,9 +1,9 @@
 [package]
 name = "wuwatappo-linux"
-version = "1.0.6-1"
+version = "1.0.6-2"
 edition = "2021"
 rust-version = "1.85"
-description = "Linux community port of the Wuwa Tappo CN desktop pet"
+description = "Linux community port of the Wuwa Tappo desktop pet for CN and GLOBAL"
 authors = ["observer130"]
 license = "MIT"
 repository = "https://github.com/observer130/wuwa-tappo-linux"
@@ -19,7 +19,6 @@ tauri-build = { version = "=2.7.1", features = [] }
 tauri = { version = "=2.12.1", features = ["tray-icon", "image-png", "devtools"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-opener = "2"
-tauri-plugin-process = "2"
 url = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

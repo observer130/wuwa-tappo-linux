@@ -2,12 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { regionConfig } from '../scripts/regions.mjs';
 
 const script = await readFile(new URL('../scripts/websocket.js', import.meta.url), 'utf8');
 const url = 'wss://api-mc-wuwatappo.kurogames-global.com/socket.io/?EIO=3&transport=websocket&token=synthetic';
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-function environment({ early = false, failConnect = false, failSend = false } = {}) {
+function environment({ region = 'cn', early = false, failConnect = false, failSend = false } = {}) {
   const calls = [];
   const channels = [];
   const warnings = [];
@@ -41,7 +42,7 @@ function environment({ early = false, failConnect = false, failSend = false } = 
     TextEncoder, Blob, ArrayBuffer, Uint8Array,
     console: { warn: (...args) => warnings.push(args) },
   });
-  vm.runInContext(script, context);
+  vm.runInContext(`${script}(${JSON.stringify(new URL(regionConfig(region).configUrl).hostname)});`, context);
   return { window, document, core, BrowserWebSocket, calls, channels, warnings, pending,
     open(index = 0) { channels[index].callback({ type: 'open', protocol: 'sample', extensions: '' }); } };
 }
@@ -211,3 +212,40 @@ test('pagehide requests cleanup of live native sockets', async () => {
   assert.equal(first.readyState, first.CLOSING);
   assert.equal(second.readyState, second.CLOSING);
 });
+
+for (const region of ['cn', 'global']) {
+  test(`${region} keeps cross-region and lookalike endpoints out of native IPC`, async () => {
+    const env = environment({ region });
+    const host = new URL(regionConfig(region).configUrl).hostname;
+    const other = new URL(regionConfig(region === 'cn' ? 'global' : 'cn').configUrl).hostname;
+    for (const value of [
+      `wss://${other}/socket.io/`, `wss://${host}.example/socket.io/`,
+      `ws://${host}/socket.io/`, `wss://${host}:444/socket.io/`, `wss://${host}/socket.io`,
+    ]) assert.ok(new env.window.WebSocket(value) instanceof env.BrowserWebSocket);
+    for (const value of [
+      `wss://user:pass@${host}/socket.io/`, `wss://@${host}/socket.io/`,
+      `wss://${host}/x/../socket.io/`, `wss://${host}/socket.io/#`,
+      `wss://${host}/socket.io/?key=x\r\nOrigin:bad`,
+    ]) assert.throws(() => new env.window.WebSocket(value), { name: 'SyntaxError' });
+    const endpoint = `wss://${host}:443/socket.io/?EIO=3&transport=websocket&key=a%2Bb&key=b+c`;
+    assert.throws(() => new env.window.WebSocket(endpoint, 'fake\r\nCookie:bad'), { name: 'SyntaxError' });
+    await tick();
+    assert.equal(env.calls.length, 0);
+    const first = new env.window.WebSocket(endpoint);
+    await tick();
+    env.open();
+    env.channels[0].callback({ type: 'close', code: 1006, reason: '', wasClean: false });
+    assert.equal(first.readyState, first.CLOSED);
+    const second = new env.window.WebSocket(endpoint);
+    await tick();
+    env.open(1);
+    assert.equal(second.readyState, second.OPEN);
+    const connects = env.calls.filter(call => call.command === 'native_ws_connect');
+    assert.equal(connects.length, 2);
+    assert.notEqual(connects[0].args.id, connects[1].args.id);
+    for (const { args } of connects) {
+      assert.equal(args.url, endpoint.replace(':443/', '/'));
+      assert.deepEqual(Object.keys(args).sort(), ['events', 'id', 'protocols', 'url']);
+    }
+  });
+}

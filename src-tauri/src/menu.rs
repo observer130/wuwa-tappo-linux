@@ -15,7 +15,7 @@ use tauri::{
         CheckMenuItem, IsMenuItem, Menu as TauriMenu, MenuEvent, MenuItem, PredefinedMenuItem,
         Submenu,
     },
-    tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
+    tray::{TrayIcon, TrayIconBuilder},
     AppHandle, Emitter, Manager, Wry,
 };
 
@@ -45,6 +45,25 @@ struct Labels {
 
 impl Default for Labels {
     fn default() -> Self {
+        if cfg!(wuwa_global) {
+            return Self {
+                open_bag: "Backpack".into(),
+                open_atlas: "Gallery".into(),
+                open_exchange: "Synthesis".into(),
+                open_room: "Multiplayer".into(),
+                hide_pet: "Hide Desktop Pet (F9)".into(),
+                show_pet: "Show Desktop Pet (F9)".into(),
+                tray_settings: "Settings".into(),
+                dock_settings: "Settings".into(),
+                window_size: "Desktop Pet Size".into(),
+                window_passthrough: "Disable Dragging".into(),
+                game_mode: "Game Mode".into(),
+                window_opacity: "Desktop Pet Transparency".into(),
+                restart: "Restart App".into(),
+                quit: "Exit".into(),
+                tray_tooltip: "Wuwa Tappo GLOBAL".into(),
+            };
+        }
         Self {
             open_bag: "背包".into(),
             open_atlas: "图鉴".into(),
@@ -132,7 +151,7 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
         );
         return Ok(());
     }
-    let icon = match tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png")) {
+    let icon = match tauri::image::Image::from_bytes(include_bytes!(env!("WUWA_TRAY_ICON"))) {
         Ok(icon) => icon,
         Err(error) => {
             eprintln!("Tray icon is unavailable: {error}");
@@ -147,12 +166,14 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
             return Ok(());
         }
     };
+    // tray-icon's Linux backend (libappindicator) never reports icon events, so
+    // there is deliberately no click handler: the menu is the tray entry point,
+    // and its bag/atlas/exchange/room/setting items also un-hide a hidden main
+    // window. See docs/troubleshooting.md.
     let tray = match TrayIconBuilder::<Wry>::with_id(TRAY_ID)
         .icon(icon)
         .menu(&menu)
-        .show_menu_on_left_click(true)
         .on_menu_event(handle_menu_event)
-        .on_tray_icon_event(handle_tray_event)
         .build(app)
     {
         Ok(tray) => tray,
@@ -301,7 +322,9 @@ pub fn sync(app: &AppHandle, args: &Value) -> Result<Value, String> {
     let Some(state) = app.try_state::<MenuState>() else {
         return Ok(Value::Null);
     };
+    let mut rebuild = false;
     if let Ok(mut labels) = state.labels.lock() {
+        let previous = labels.clone();
         if let Some(values) = args.get("labels").and_then(Value::as_object) {
             update_label(values, "openBag", &mut labels.open_bag);
             update_label(values, "openAtlas", &mut labels.open_atlas);
@@ -318,6 +341,8 @@ pub fn sync(app: &AppHandle, args: &Value) -> Result<Value, String> {
             update_label(values, "restart", &mut labels.restart);
             update_label(values, "quit", &mut labels.quit);
             update_label(values, "trayTooltip", &mut labels.tray_tooltip);
+            rebuild = previous.window_size != labels.window_size
+                || previous.window_opacity != labels.window_opacity;
         }
     }
     if let Ok(mut config) = state.config.lock() {
@@ -335,6 +360,21 @@ pub fn sync(app: &AppHandle, args: &Value) -> Result<Value, String> {
         }
         if let Some(value) = args.get("gameMode").and_then(Value::as_bool) {
             config.game_mode = value;
+        }
+    }
+    // GTK does not propagate Submenu::set_text to the exported D-Bus menu.
+    if rebuild {
+        let tray = state.tray.lock().map_err(|_| "tray_lock")?.clone();
+        if let Some(tray) = tray {
+            let labels = state
+                .labels
+                .lock()
+                .map_err(|_| "menu_labels_lock_poisoned")?
+                .clone();
+            let config = *state.config.lock().map_err(|_| "menu_config_lock")?;
+            let (menu, items) = build_tray_menu(app, &labels, config).map_err(|e| e.to_string())?;
+            tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
+            *state.items.lock().map_err(|_| "tray_items_lock")? = Some(items);
         }
     }
     refresh_tray(app);
@@ -436,19 +476,6 @@ fn handle_menu_event(app: &AppHandle, event: MenuEvent) {
     perform_action(app, action);
 }
 
-fn handle_tray_event(tray: &TrayIcon<Wry>, event: TrayIconEvent) {
-    if matches!(
-        event,
-        TrayIconEvent::Click {
-            button: MouseButton::Left,
-            button_state: MouseButtonState::Up,
-            ..
-        }
-    ) {
-        show_main(tray.app_handle());
-    }
-}
-
 pub(crate) fn main_is_visible(app: &AppHandle) -> bool {
     app.get_webview_window("main")
         .and_then(|window| window.is_visible().ok())
@@ -473,7 +500,11 @@ fn perform_action(app: &AppHandle, action: &str) {
     if let Some(value) = action.strip_prefix("scale:") {
         if let Ok(percent) = value.parse::<u32>() {
             mutate_config(app, |config| config.pet_scale = percent);
-            let _ = app.emit("cat-settings-pet-scale", json!({ "petScale": percent }));
+            // The official frontend applies tray scale/opacity through the
+            // `tray-set-*` listeners (`ot("tray-set-pet-scale", e => Bm(Number(e.payload)))`),
+            // which only the main window registers; `cat-settings-*` is filtered
+            // to the auxiliary windows. The payload is a bare number.
+            let _ = app.emit("tray-set-pet-scale", json!(percent));
             refresh_tray(app);
         }
         return;
@@ -481,23 +512,17 @@ fn perform_action(app: &AppHandle, action: &str) {
     if let Some(value) = action.strip_prefix("opacity:") {
         if let Ok(percent) = value.parse::<u32>() {
             mutate_config(app, |config| config.window_opacity = percent);
-            let _ = app.emit("cat-settings-opacity", json!({ "opacityPercent": percent }));
+            let _ = app.emit("tray-set-window-opacity", json!(percent));
             refresh_tray(app);
         }
         return;
     }
     match action {
-        "bag" | "atlas" | "exchange" | "room" => {
+        "bag" | "atlas" | "exchange" | "room" | "setting" => {
             if !main_is_visible(app) {
                 show_main(app);
             }
             let _ = app.emit("dock-open-panel", action);
-        }
-        "setting" => {
-            if !main_is_visible(app) {
-                show_main(app);
-            }
-            let _ = app.emit("dock-open-panel", "setting");
         }
         "toggle-pet" => {
             let visible = app

@@ -1,28 +1,20 @@
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
-    fs::{self, OpenOptions},
-    io::Write,
-    path::Path,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex, OnceLock,
-    },
-    thread::{self, JoinHandle},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    fs,
+    sync::{Mutex, OnceLock},
+    time::Duration,
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::AppHandle;
 use tauri_plugin_autostart::ManagerExt;
-use tauri_plugin_opener::OpenerExt;
-use url::Url;
 
-const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_MESSAGE_CHARS: usize = 32 * 1024;
-const OFFICIAL_API_HOST: &str = "api-mc-wuwatappo.kurogames-global.com";
-const OFFICIAL_ASSET_HOST_SUFFIX: &str = ".kurogames-global.com";
+const API_HOST: &str = env!("WUWA_API_HOST");
+const ASSET_HOST: &str = env!("WUWA_ASSET_HOST");
+const REGION: &str = env!("WUWA_REGION_NAME");
+const RESOURCE_URL: &str = env!("WUWA_RESOURCE_URL");
 const DIAGNOSTIC_CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 const DIAGNOSTIC_RUN_HISTORY: usize = 8;
-static LOG_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 fn os_release() -> (String, String) {
     let text = fs::read_to_string("/etc/os-release").unwrap_or_default();
@@ -38,165 +30,8 @@ fn os_release() -> (String, String) {
     (name, version)
 }
 
-fn is_secret_separator(byte: u8) -> bool {
-    matches!(byte, b' ' | b'\t' | b'=' | b':' | b'"' | b'\'')
-}
-
-fn is_value_terminator(byte: u8) -> bool {
-    byte.is_ascii_whitespace()
-        || matches!(
-            byte,
-            b'"' | b'\'' | b'&' | b';' | b',' | b'}' | b'>' | b'\\'
-        )
-}
-
-fn redact(message: &str) -> String {
-    let lower = message.to_ascii_lowercase();
-    let bytes = message.as_bytes();
-    let mut ranges = Vec::new();
-    for scheme in ["https://", "http://", "wss://", "ws://", "wuwa-buddy://"] {
-        let mut from = 0;
-        while let Some(offset) = lower[from..].find(scheme) {
-            let start = from + offset;
-            let end = bytes[start..]
-                .iter()
-                .position(|byte| is_value_terminator(*byte) && *byte != b'&')
-                .map_or(bytes.len(), |offset| start + offset);
-            if let Some(offset) = bytes[start..end]
-                .iter()
-                .position(|b| matches!(b, b'?' | b'#'))
-            {
-                ranges.push((start + offset, end));
-            }
-            from = end.max(start + scheme.len());
-        }
-    }
-    for key in [
-        "access_token",
-        "accesstoken",
-        "refresh_token",
-        "refreshtoken",
-        "kuro_infotoken",
-        "infotoken",
-        "authorization",
-        "cookie",
-        "set-cookie",
-        "password",
-        "passwd",
-        "token",
-    ] {
-        let mut from = 0;
-        while let Some(offset) = lower[from..].find(key) {
-            let start = from + offset;
-            let key_end = start + key.len();
-            from = key_end;
-            if start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
-                continue;
-            }
-            if key_end < bytes.len()
-                && (bytes[key_end].is_ascii_alphanumeric() || bytes[key_end] == b'_')
-            {
-                continue;
-            }
-            let mut value_start = key_end;
-            let mut separator_seen = false;
-            while value_start < bytes.len() && is_secret_separator(bytes[value_start]) {
-                separator_seen |= matches!(bytes[value_start], b'=' | b':');
-                value_start += 1;
-            }
-            if !separator_seen {
-                continue;
-            }
-            let value_end = bytes[value_start..]
-                .iter()
-                .position(|byte| is_value_terminator(*byte))
-                .map_or(bytes.len(), |offset| value_start + offset);
-            if value_end > value_start {
-                ranges.push((value_start, value_end));
-            }
-        }
-    }
-    let mut from = 0;
-    while let Some(offset) = lower[from..].find("bearer ") {
-        let start = from + offset + "bearer ".len();
-        let end = bytes[start..]
-            .iter()
-            .position(|byte| is_value_terminator(*byte))
-            .map_or(bytes.len(), |offset| start + offset);
-        if end > start {
-            ranges.push((start, end));
-        }
-        from = end.max(start);
-    }
-    ranges.sort_unstable();
-    let mut merged: Vec<(usize, usize)> = Vec::new();
-    for (start, end) in ranges {
-        if let Some(last) = merged.last_mut() {
-            if start <= last.1 {
-                last.1 = last.1.max(end);
-                continue;
-            }
-        }
-        merged.push((start, end));
-    }
-    let mut safe = String::with_capacity(message.len());
-    let mut cursor = 0;
-    for (start, end) in merged {
-        safe.push_str(&message[cursor..start]);
-        safe.push_str("[REDACTED]");
-        cursor = end;
-    }
-    safe.push_str(&message[cursor..]);
-    safe.replace('\r', "\\r").replace('\n', "\\n")
-}
-
-fn write_log_file(directory: &Path, level: &str, message: &str) -> Result<(), String> {
-    if !matches!(level, "trace" | "debug" | "info" | "warn" | "error") {
-        return Err("unsupported log level".into());
-    }
-    let safe = redact(message);
-    let safe: String = safe.chars().take(MAX_MESSAGE_CHARS).collect();
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_millis();
-    let line = format!("{timestamp} {level} {safe}\n");
-    let _guard = LOG_WRITE_LOCK
-        .get_or_init(|| Mutex::new(()))
-        .lock()
-        .map_err(|_| "log lock poisoned")?;
-    fs::create_dir_all(directory).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700))
-            .map_err(|e| e.to_string())?;
-    }
-    let path = directory.join("app.log");
-    match fs::metadata(&path) {
-        Ok(metadata) if metadata.len() + line.len() as u64 > MAX_LOG_BYTES => {
-            fs::rename(&path, directory.join("app.log.1")).map_err(|e| e.to_string())?;
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
-    }
-    let mut options = OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options
-        .open(path)
-        .and_then(|mut file| file.write_all(line.as_bytes()))
-        .map_err(|e| e.to_string())
-}
-
 pub fn write_message(app: &AppHandle, level: &str, message: &str) -> Result<(), String> {
-    let directory = app.path().app_log_dir().map_err(|e| e.to_string())?;
-    write_log_file(&directory, level, message)
+    crate::logging::write_message(app, level, message)
 }
 
 fn boot_diagnostics(app: &AppHandle) -> Value {
@@ -236,21 +71,35 @@ fn recent_diagnostic_runs() -> &'static Mutex<VecDeque<String>> {
     RUNS.get_or_init(|| Mutex::new(VecDeque::new()))
 }
 
-fn validate_diagnostic_url(raw: &str, api: bool) -> Result<String, String> {
-    let url =
-        Url::parse(raw.trim()).map_err(|_| "network diagnostic url is invalid".to_string())?;
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
-        return Err("network diagnostic url must be an https origin".into());
+// Only a bare origin, with optional default port and root slash, is valid.
+// Never use caller-supplied strings as DNS targets or resource URLs.
+fn validate_diagnostic_url(raw: &str, host: &str) -> Result<(), String> {
+    let authority = raw.strip_suffix('/').unwrap_or(raw);
+    if authority
+        .strip_prefix("https://")
+        .map(|s| s.strip_suffix(":443").unwrap_or(s))
+        != Some(host)
+    {
+        return Err("network diagnostic origin does not match this build".into());
     }
-    let host = url.host_str().ok_or("network diagnostic url has no host")?;
-    if api {
-        if host != OFFICIAL_API_HOST {
-            return Err("network diagnostic api host is not the official endpoint".into());
-        }
-    } else if host != OFFICIAL_API_HOST && !host.ends_with(OFFICIAL_ASSET_HOST_SUFFIX) {
-        return Err("network diagnostic assets host is not an official endpoint".into());
+    Ok(())
+}
+
+fn diagnostic_targets(
+    region: &str,
+    api: &str,
+    assets: Option<&str>,
+) -> Result<Option<&'static str>, String> {
+    if region != REGION {
+        return Err("network diagnostic region does not match this build".into());
     }
-    Ok(host.to_owned())
+    validate_diagnostic_url(api, API_HOST)?;
+    if let Some(raw) = assets {
+        validate_diagnostic_url(raw, ASSET_HOST)?;
+        Ok(Some(ASSET_HOST))
+    } else {
+        Ok(None)
+    }
 }
 
 async fn probe_diagnostic_host(host: &str) -> &'static str {
@@ -286,6 +135,40 @@ fn remember_diagnostic_run(runs: &mut VecDeque<String>, run_id: &str, status: &s
 /// The frontend retries the same run id, so successful results are memoized per
 /// run id to avoid repeating probes and to report `already_collected` on the
 /// retry. Failed probes are not memoized so a retry can still recover.
+#[derive(Serialize)]
+pub(crate) struct NetworkDiagnosticsResult {
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resource_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resource_source: Option<&'static str>,
+}
+
+async fn collect_diagnostics(
+    assets_host: Option<&'static str>,
+) -> (NetworkDiagnosticsResult, &'static str, Option<&'static str>) {
+    let api_status = probe_diagnostic_host(API_HOST).await;
+    let assets_status = match assets_host {
+        Some(host) => Some(probe_diagnostic_host(host).await),
+        None => None,
+    };
+    let status = if api_status != "complete" {
+        api_status
+    } else {
+        assets_status.unwrap_or("complete")
+    };
+    let mut result = NetworkDiagnosticsResult {
+        status,
+        resource_url: None,
+        resource_source: None,
+    };
+    if status == "complete" && assets_host.is_some() {
+        result.resource_url = Some(RESOURCE_URL.to_owned());
+        result.resource_source = Some("native_assets_probe");
+    }
+    (result, api_status, assets_status)
+}
+
 #[tauri::command]
 pub async fn run_network_diagnostics(
     app: AppHandle,
@@ -294,16 +177,9 @@ pub async fn run_network_diagnostics(
     assets_host: Option<String>,
     pre_release: bool,
     run_id: String,
-) -> Result<Value, String> {
-    let api_host = validate_diagnostic_url(&api_base, true)?;
-    let assets_host = match assets_host.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Some(validate_diagnostic_url(raw, false)?),
-        _ => None,
-    };
-    let region = region.trim().to_owned();
-    if region.is_empty() {
-        return Err("network diagnostic region is required".into());
-    }
+) -> Result<NetworkDiagnosticsResult, String> {
+    let assets_host = diagnostic_targets(&region, &api_base, assets_host.as_deref())?;
+    let api_host = API_HOST;
     let run_id = run_id.trim().to_owned();
     if run_id.is_empty() || run_id.len() > 128 {
         return Err("network diagnostic run id is invalid".into());
@@ -313,148 +189,122 @@ pub async fn run_network_diagnostics(
             .lock()
             .map_err(|_| "network diagnostic state poisoned")?;
         if runs.iter().any(|seen| seen == &run_id) {
-            return Ok(json!({ "status": "already_collected" }));
+            return Ok(NetworkDiagnosticsResult {
+                status: "already_collected",
+                resource_url: None,
+                resource_source: None,
+            });
         }
     }
-    let api_status = probe_diagnostic_host(&api_host).await;
-    let assets_status = match assets_host.as_deref() {
-        Some(host) => Some(probe_diagnostic_host(host).await),
-        None => None,
-    };
-    let status = if api_status != "complete" {
-        api_status
-    } else {
-        assets_status.unwrap_or("complete")
-    };
+    let (result, api_status, assets_status) = collect_diagnostics(assets_host).await;
+    let status = result.status;
     let _ = write_message(
         &app,
         "info",
         &format!(
-            "[NETWORK] diagnostics run={run_id} region={region} pre_release={pre_release} \
-             api={api_host}:{api_status} assets={assets_status:?}"
+            "[NETWORK] diagnostics region={region} pre_release={pre_release} api={api_host}:{api_status} assets={assets_status:?}"
         ),
     );
-    let mut result = json!({ "status": status });
-    if status == "complete" {
-        if let Some(host) = assets_host {
-            result["resource_url"] =
-                json!(format!("https://{host}/app/json-host/latest_host.json"));
-            result["resource_source"] = json!("native_assets_probe");
-        }
-    }
     if let Ok(mut runs) = recent_diagnostic_runs().lock() {
         remember_diagnostic_run(&mut runs, &run_id, status);
     }
     Ok(result)
 }
 
-pub struct SystemMonitor {
-    stop: Arc<AtomicBool>,
-    worker: Mutex<Option<JoinHandle<()>>>,
+#[derive(Deserialize)]
+struct AppLogArgs {
+    #[serde(default)]
+    level: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
 }
 
-impl SystemMonitor {
-    pub fn stop(&self) -> Result<(), String> {
-        self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self
-            .worker
-            .lock()
-            .map_err(|_| "network monitor lock poisoned")?
-            .take()
-        {
-            worker.join().map_err(|_| "network monitor panicked")?;
-        }
-        Ok(())
+#[derive(Deserialize)]
+struct AutostartArgs {
+    #[serde(default)]
+    enabled: Option<bool>,
+}
+
+pub(crate) fn write_app_log(app: &AppHandle, _label: &str, args: &Value) -> Result<Value, String> {
+    let args = crate::ipc::parse_args::<AppLogArgs>(args)?;
+    match (args.level, args.message) {
+        (Some(level), Some(message)) => write_message(app, &level, &message).map(|_| Value::Null),
+        _ => Err("write_app_log requires string level and message".into()),
     }
 }
 
-/// The official frontend only needs to know whether the process believes it is
-/// online. Connectivity failures surface through the real HTTP/Socket.IO calls,
-/// so this monitor reports `internetAccess: true` once at startup.
-pub fn start_network_monitor(app: AppHandle) -> Result<SystemMonitor, String> {
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_thread = stop.clone();
-    let worker = thread::Builder::new()
-        .name("wuwa-network".into())
-        .spawn(move || {
-            let mut reported = false;
-            while !stop_thread.load(Ordering::Acquire) {
-                if !reported {
-                    if let Err(error) = app.emit(
-                        "cat-native-network-status-changed",
-                        json!({"internetAccess": true}),
-                    ) {
-                        eprintln!("native network event failed: {error}");
-                    }
-                    reported = true;
-                }
-                // Sleep in short slices so shutdown does not wait for the full
-                // status interval.
-                for _ in 0..50 {
-                    if stop_thread.load(Ordering::Acquire) {
-                        return;
-                    }
-                    thread::sleep(Duration::from_millis(100));
-                }
-            }
-        })
-        .map_err(|e| e.to_string())?;
-    Ok(SystemMonitor {
-        stop,
-        worker: Mutex::new(Some(worker)),
-    })
+pub(crate) fn get_track_os_info(
+    _app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    let (_, version) = os_release();
+    Ok(json!({"os": "Linux", "osVersion": version}))
 }
 
-pub fn dispatch(app: &AppHandle, command: &str, args: &Value) -> Option<Result<Value, String>> {
-    let result = match command {
-        "get_track_os_info" => {
-            let (_, version) = os_release();
-            Ok(json!({"os": "Linux", "osVersion": version}))
-        }
-        "get_boot_diagnostics" => Ok(boot_diagnostics(app)),
-        "write_app_log" => {
-            let level = args.get("level").and_then(Value::as_str);
-            let message = args.get("message").and_then(Value::as_str);
-            match (level, message) {
-                (Some(level), Some(message)) => {
-                    write_message(app, level, message).map(|_| Value::Null)
-                }
-                _ => Err("write_app_log requires string level and message".into()),
-            }
-        }
-        // The Linux rebuild has no signed updater; the UI falls back to "latest".
-        "check_app_update" => Ok(Value::Null),
-        "is_devtools_hotkeys_build" => Ok(json!(false)),
-        "is_internal_testing_build" => Ok(json!(false)),
-        "is_elevated_autostart_enabled" => app
+pub(crate) fn get_boot_diagnostics(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    Ok(boot_diagnostics(app))
+}
+
+// The Linux rebuild has no signed updater; the UI falls back to "latest".
+pub(crate) fn check_app_update(
+    _app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    Ok(Value::Null)
+}
+
+pub(crate) fn is_devtools_hotkeys_build(
+    _app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    Ok(json!(false))
+}
+
+pub(crate) fn is_internal_testing_build(
+    _app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    Ok(json!(false))
+}
+
+pub(crate) fn is_elevated_autostart_enabled(
+    app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    app.autolaunch()
+        .is_enabled()
+        .map(Value::from)
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn set_elevated_autostart(
+    app: &AppHandle,
+    _label: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let enabled = crate::ipc::parse_args::<AutostartArgs>(args)?.enabled;
+    match enabled {
+        Some(true) => app
             .autolaunch()
-            .is_enabled()
-            .map(Value::from)
+            .enable()
+            .map(|_| Value::Null)
             .map_err(|e| e.to_string()),
-        "set_elevated_autostart" => match args.get("enabled").and_then(Value::as_bool) {
-            Some(true) => app
-                .autolaunch()
-                .enable()
-                .map(|_| Value::Null)
-                .map_err(|e| e.to_string()),
-            Some(false) => app
-                .autolaunch()
-                .disable()
-                .map(|_| Value::Null)
-                .map_err(|e| e.to_string()),
-            None => Err("set_elevated_autostart requires boolean enabled".into()),
-        },
-        "open_app_log_dir" => (|| -> Result<Value, String> {
-            let directory = app.path().app_log_dir().map_err(|e| e.to_string())?;
-            fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-            app.opener()
-                .open_path(directory.to_string_lossy().into_owned(), None::<&str>)
-                .map(|_| Value::Null)
-                .map_err(|e| e.to_string())
-        })(),
-        _ => return None,
-    };
-    Some(result)
+        Some(false) => app
+            .autolaunch()
+            .disable()
+            .map(|_| Value::Null)
+            .map_err(|e| e.to_string()),
+        None => Err("set_elevated_autostart requires boolean enabled".into()),
+    }
 }
 
 #[cfg(test)]
@@ -462,49 +312,74 @@ mod tests {
     use super::*;
 
     #[test]
-    fn redaction_covers_camel_case_credentials_and_websocket_queries() {
-        let safe = redact(
-            "accessToken=abc-123 refreshToken: def-456 Cookie: kuro_infoToken=ghi-789 \
-             wss://host/socket.io/?token=jkl-012&roomNo=42",
-        );
-        for secret in ["abc-123", "def-456", "ghi-789", "jkl-012"] {
-            assert!(!safe.contains(secret), "{secret} leaked: {safe}");
-        }
-        assert!(safe.contains("[REDACTED]"));
-    }
-
-    #[test]
-    fn redaction_keeps_url_paths_and_benign_words() {
-        let safe = redact("GET https://example.com/path?secret=1 tokenization is fine");
-        assert!(safe.contains("https://example.com/path"));
-        assert!(safe.contains("[REDACTED]"));
-        assert!(!safe.contains("secret=1"));
-        assert!(safe.contains("tokenization is fine"));
-    }
-
-    #[test]
-    fn redaction_escapes_line_breaks() {
-        assert_eq!(redact("a\nb"), "a\\nb");
-    }
-
-    #[test]
     fn diagnostics_accept_only_official_https_hosts() {
+        let (region, other, asset, foreign, pointer) = if cfg!(wuwa_global) {
+            (
+                "GLOBAL",
+                "CN",
+                "wutheringwaves-wuwatappo.kurogames-global.com",
+                "mc-wuwatappo.kurogames-global.com",
+                "latest-global_host.json",
+            )
+        } else {
+            (
+                "CN",
+                "GLOBAL",
+                "mc-wuwatappo.kurogames-global.com",
+                "wutheringwaves-wuwatappo.kurogames-global.com",
+                "latest_host.json",
+            )
+        };
+        let api = format!("https://api-{asset}");
+        let origin = format!("https://{asset}");
+        assert_eq!(RESOURCE_URL, format!("{origin}/app/json-host/{pointer}"));
+        assert_eq!(diagnostic_targets(region, &api, None).unwrap(), None);
         assert_eq!(
-            validate_diagnostic_url("https://api-mc-wuwatappo.kurogames-global.com", true).unwrap(),
-            "api-mc-wuwatappo.kurogames-global.com"
+            diagnostic_targets(region, &api, Some(&format!("{origin}/"))).unwrap(),
+            Some(asset)
         );
-        assert_eq!(
-            validate_diagnostic_url("https://mc-wuwatappo.kurogames-global.com", false).unwrap(),
-            "mc-wuwatappo.kurogames-global.com"
-        );
-        assert!(
-            validate_diagnostic_url("http://api-mc-wuwatappo.kurogames-global.com", true).is_err()
-        );
-        assert!(validate_diagnostic_url("https://example.com", true).is_err());
-        assert!(validate_diagnostic_url("https://example.com", false).is_err());
-        assert!(
-            validate_diagnostic_url("https://api-mc-wuwatappo.kurogames-global.com", false).is_ok()
-        );
+        assert!(diagnostic_targets(region, &format!("{api}:443/"), Some(&origin)).is_ok());
+        for invalid in ["", other, "global", "cn", " CN"] {
+            assert!(diagnostic_targets(invalid, &api, Some(&origin)).is_err());
+        }
+        assert!(diagnostic_targets(region, &format!("https://api-{foreign}"), None).is_err());
+        assert!(diagnostic_targets(region, &api, Some(&format!("https://{foreign}"))).is_err());
+        assert!(diagnostic_targets(region, &api, Some(&api)).is_err());
+        assert!(diagnostic_targets(region, &origin, None).is_err());
+        for host in [API_HOST, ASSET_HOST] {
+            for invalid in [
+                String::new(),
+                "https://example.com".into(),
+                format!("http://{host}"),
+                format!("https://{host}.example"),
+                format!("https://other.{host}"),
+                format!("https://user@{host}"),
+                format!("https://@{host}"),
+                format!("https://{host}:444"),
+                format!("https://{host}/x/.."),
+                format!("https://{host}?key=x"),
+                format!("https://{host}#"),
+            ] {
+                assert!(validate_diagnostic_url(&invalid, host).is_err());
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "contacts the selected official API and asset hosts on port 443"]
+    async fn live_regional_diagnostics() {
+        let assets = diagnostic_targets(
+            REGION,
+            &format!("https://{API_HOST}"),
+            Some(&format!("https://{ASSET_HOST}/")),
+        )
+        .unwrap();
+        let (result, api, resources) = collect_diagnostics(assets).await;
+        assert_eq!(api, "complete");
+        assert_eq!(resources, Some("complete"));
+        assert_eq!(result.status, "complete");
+        assert_eq!(result.resource_url.as_deref(), Some(RESOURCE_URL));
+        assert_eq!(result.resource_source, Some("native_assets_probe"));
     }
 
     #[test]

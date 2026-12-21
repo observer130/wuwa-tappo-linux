@@ -1,12 +1,13 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-
-const upstreamLock = JSON.parse(fs.readFileSync(new URL('../upstream-cn.json', import.meta.url), 'utf8'));
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
+import { contractArguments, regionConfig, validateLock } from './regions.mjs';
+
 const require = createRequire(import.meta.url);
-const { parse } = require(process.env.WUWA_ACORN_PATH || 'acorn');
+const { parse } = require('acorn');
 const unknown = Symbol('unknown');
 const roles = new Set(['invoke', 'invoke$1', 'listen', 'listen$1', 'once', 'emit', 'emitTo']);
 const number = { type: 'number' }, string = { type: 'string' }, boolean = { type: 'boolean' };
@@ -27,7 +28,7 @@ function commandContractsFor(clickCacheEnvironment) {
     get_boot_diagnostics: { response: object({ system: optional({ type: 'object' }), runtime: optional({ type: 'object' }), cpu: optional({ type: 'object' }), memory: optional({ type: 'object' }), gpus: optional({ type: 'array' }), display_names: optional({ type: 'array' }) }) },
     get_installed_app_locale: { request: object({ domestic: boolean }), response: string },
     get_installer_launch_mode: { response: object({ otaUpdate: boolean }) },
-    get_main_desktop_safe_area: { response: object({ insets, autoHideEdge: { anyOf: [{ type: 'null' }, { type: 'string', enum: ['left', 'top', 'right', 'bottom'] }] }, foregroundFullscreen: boolean }) },
+    get_main_desktop_safe_area: { response: object({ insets, autoHideEdge: { anyOf: [{ type: 'null' }, { type: 'string', enum: ['left', 'top', 'right', 'bottom'] }] }, foregroundFullscreen: boolean, foregroundApplicationFullscreen: boolean }), notes: 'foregroundApplicationFullscreen tells the frontend the foreground window itself is fullscreen (game mode); foregroundFullscreen matches the official EWMH probe.' },
     get_main_taskbar_insets: { response: insets },
     get_maintenance_notice_payload: { response: { anyOf: [{ type: 'null' }, { type: 'object' }] } },
     get_preferred_system_ui_languages: { response: { type: 'array', items: string } },
@@ -188,6 +189,17 @@ function resolveBindingRole(binding, modules, seen = new Set()) {
   return null;
 }
 
+// The official bundles also hand a bound alias to a resolver helper and call
+// the result, e.g. `n(F)("exit_maintenance_app")` inside a Vue render function.
+// Resolve that curried form to the alias role so commands reached only this way
+// are not silently dropped from the inventory.
+function wrappedCalleeRole(callee, scope, modules) {
+  if (callee.type !== 'CallExpression' || callee.arguments.length !== 1) return null;
+  const argument = callee.arguments[0];
+  if (argument.type !== 'Identifier') return null;
+  return resolveBindingRole(lookup(argument.name, scope), modules);
+}
+
 function staticValue(node, scope, seen = new Set()) {
   if (!node) return unknown;
   if (node.type === 'Literal') return node.value;
@@ -271,11 +283,15 @@ function readApplicationMetadata(modules) {
   const config = router?.type === 'CallExpression' ? router.arguments[0] : null;
   const routeList = config?.properties?.find(property => property.key?.name === 'routes')?.value;
   if (routeList?.type !== 'ArrayExpression') throw new Error('Expected router routes array');
+  const routeImports = new Set();
   const routes = routeList.elements.map(route => {
     const properties = Object.fromEntries(route.properties.map(property => [property.key.name ?? property.key.value, property.value]));
     const imports = [];
     function collectImports(node) {
-      if (node.type === 'ImportExpression' && node.source.type === 'Literal') imports.push(path.basename(node.source.value));
+      if (node.type === 'ImportExpression' && node.source.type === 'Literal') {
+        routeImports.add(node);
+        imports.push(path.basename(node.source.value));
+      }
       for (const child of children(node)) collectImports(child);
     }
     collectImports(properties.component);
@@ -287,8 +303,40 @@ function readApplicationMetadata(modules) {
     entry, appRegion, clickCacheEnvironment, routes,
     displayName: typeof valueOf('APP_DISPLAY_NAME') === 'string' ? valueOf('APP_DISPLAY_NAME') : null,
     defaultPosition: defaultPosition ? staticValue(defaultPosition, entry.root) : null,
-    installerFiles: new Set(routes.filter(route => route.name === 'installer' || route.name === 'uninstaller').flatMap(route => route.imports)),
+    installerFiles: installerOnlyModules(modules, entry, routes, routeImports),
   };
+}
+
+// Route imports are separate roots. Shared modules (including the entry
+// imported back by lazy chunks) must retain runtime coverage.
+function installerOnlyModules(modules, entry, routes, routeImports) {
+  const dependencies = new Map();
+  for (const { file, ast } of modules.values()) {
+    const imports = new Set();
+    function visit(node) {
+      if (routeImports.has(node)) return;
+      if (['ImportDeclaration', 'ImportExpression', 'ExportAllDeclaration', 'ExportNamedDeclaration'].includes(node.type)
+          && typeof node.source?.value === 'string') {
+        imports.add(path.basename(node.source.value));
+      }
+      for (const child of children(node)) visit(child);
+    }
+    visit(ast);
+    dependencies.set(file, imports);
+  }
+  const desktop = new Set([entry.file]);
+  const installer = new Set();
+  for (const route of routes) {
+    const roots = ['installer', 'uninstaller'].includes(route.name) ? installer : desktop;
+    for (const file of route.imports) roots.add(file);
+  }
+  for (const reachable of [desktop, installer]) {
+    for (const file of reachable) {
+      for (const dependency of dependencies.get(file) ?? []) reachable.add(dependency);
+    }
+  }
+  for (const file of desktop) installer.delete(file);
+  return installer;
 }
 
 function expressionSchema(node, module, depth = 0) {
@@ -348,7 +396,35 @@ function payloadReads(callback, module) {
   return [...reads].sort();
 }
 
-export function inventoryAssets(assetDirectory) {
+// Deterministic fingerprint of every regular file below the assets directory:
+// recurse, ignore symlinks and other non-regular entries, sort relative POSIX
+// paths by UTF-16 code unit, then feed `<relative-path>\0<sha256-of-file-bytes>\n`
+// into a single SHA-256. Timestamps, locale, and path separators do not affect it.
+function regularAssetFiles(directory, prefix = '') {
+  const files = [];
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const absolute = path.join(directory, entry.name);
+    if (entry.isDirectory()) files.push(...regularAssetFiles(absolute, relative));
+    else if (entry.isFile()) files.push({ absolute, relative });
+  }
+  return files;
+}
+
+export function assetSha256(directory) {
+  const digest = createHash('sha256');
+  const files = regularAssetFiles(directory).sort((left, right) => (
+    left.relative < right.relative ? -1 : left.relative > right.relative ? 1 : 0
+  ));
+  for (const file of files) {
+    const contentDigest = createHash('sha256').update(fs.readFileSync(file.absolute)).digest('hex');
+    digest.update(`${file.relative}\0${contentDigest}\n`, 'utf8');
+  }
+  return digest.digest('hex');
+}
+
+export function readAssetModules(assetDirectory, regionName) {
+  const config = regionConfig(regionName);
   const modules = new Map();
   for (const file of fs.readdirSync(assetDirectory).filter(file => file.endsWith('.js')).sort()) {
     const source = fs.readFileSync(path.join(assetDirectory, file), 'utf8');
@@ -362,6 +438,16 @@ export function inventoryAssets(assetDirectory) {
   }
   for (const module of modules.values()) module.root.modules = modules;
   const metadata = readApplicationMetadata(modules);
+  if (metadata.appRegion !== regionName.toUpperCase() || metadata.clickCacheEnvironment !== config.environment) {
+    throw new Error(`入口区域或计数环境不匹配，预期 ${regionName.toUpperCase()} / ${config.environment}。`);
+  }
+  return { modules, metadata };
+}
+
+export function inventoryAssets(assetDirectory, regionName = 'cn', projectRoot) {
+  const config = regionConfig(regionName, projectRoot);
+  const upstreamLock = validateLock(JSON.parse(fs.readFileSync(config.lockPath, 'utf8')), regionName);
+  const { modules, metadata } = readAssetModules(assetDirectory, regionName);
   const { installerFiles } = metadata;
   const commandContracts = commandContractsFor(metadata.clickCacheEnvironment);
   const commandMap = new Map(), eventMap = new Map(), dynamic = [], aliases = [];
@@ -373,11 +459,18 @@ export function inventoryAssets(assetDirectory) {
     function visit(node) {
       if (node.type === 'CallExpression') {
         const scope = module.nodeScopes.get(node);
-        const role = node.callee.type === 'Identifier' ? resolveBindingRole(lookup(node.callee.name, scope), modules) : null;
+        const direct = node.callee.type === 'Identifier' ? resolveBindingRole(lookup(node.callee.name, scope), modules) : null;
+        const wrapped = direct ? null : wrappedCalleeRole(node.callee, scope, modules);
+        const role = direct || wrapped;
         if (role) {
           const nameIndex = role === 'emitTo' ? 1 : 0;
           const name = staticValue(node.arguments[nameIndex], scope);
-          const site = { ...anchor(node, module), callee: node.callee.name, role };
+          const site = {
+            ...anchor(node, module),
+            callee: node.callee.type === 'Identifier' ? node.callee.name : node.callee.callee.name,
+            role,
+            ...(wrapped ? { wrapped: true } : {}),
+          };
           const command = role === 'invoke';
           if (typeof name === 'string') {
             const targetMap = command ? commandMap : eventMap;
@@ -414,7 +507,10 @@ export function inventoryAssets(assetDirectory) {
   const mainModule = metadata.routes.find(route => route.path === '/')?.imports[0];
   return {
     schemaVersion: 1,
-    sourceApplication: { name: metadata.displayName, region: metadata.appRegion, entryModule: metadata.entry.file, version: upstreamLock.version, frontend: 'Vue / Tauri 2' },
+    sourceApplication: {
+      name: metadata.displayName, region: metadata.appRegion, entryModule: metadata.entry.file, version: upstreamLock.version,
+      assetSha256: assetSha256(assetDirectory), frontend: 'Vue / Tauri 2',
+    },
     runtimeConstants: {
       clickCacheEnvironment: metadata.clickCacheEnvironment,
       maxSafeClickCount: Number.MAX_SAFE_INTEGER,
@@ -437,9 +533,11 @@ export function inventoryAssets(assetDirectory) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  const directory = process.argv[2] || new URL('../frontend/assets/', import.meta.url).pathname;
-  const destination = process.argv[3] || new URL('../tests/contracts.json', import.meta.url).pathname;
-  const inventory = inventoryAssets(directory);
-  fs.writeFileSync(destination, JSON.stringify(inventory, null, 2) + '\n');
-  console.log(`${inventory.commands.length} commands, ${inventory.events.length} named events, ${inventory.dynamicCalls.length} dynamic call sites -> ${destination}`);
+  const { region, assetDirectory, snapshotPath } = contractArguments(process.argv.slice(2));
+  const other = regionConfig(region === 'cn' ? 'global' : 'cn');
+  if ([other.lockPath, regionConfig(region).lockPath].includes(snapshotPath)) throw new Error('不能覆盖来源锁。');
+  if (snapshotPath === other.snapshotPath) throw new Error('不能覆盖另一区的契约快照。');
+  const inventory = inventoryAssets(assetDirectory, region);
+  fs.writeFileSync(snapshotPath, JSON.stringify(inventory, null, 2) + '\n');
+  console.log(`${inventory.commands.length} commands, ${inventory.events.length} named events, ${inventory.dynamicCalls.length} dynamic call sites -> ${snapshotPath}`);
 }

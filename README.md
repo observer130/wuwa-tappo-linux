@@ -1,114 +1,81 @@
-# Wuwa Tappo CN · Linux 社区移植版
+# Wuwa Tappo for Linux
 
-[![License: MIT](https://img.shields.io/badge/code-MIT-blue.svg)](LICENSE)
+English | [简体中文](README.zh-CN.md)
 
-把《鸣潮》官方桌宠 **Wuwa Tappo 国服** 的完整官方桌面端移植到 Linux。界面、角色、字体与在线协议保持官方原样，原生后端使用 **Rust + Tauri 2 + WebKitGTK** 重建，不需要 Wine 或虚拟机。
+Run Wuwa Tappo, the *Wuthering Waves* desktop pet, on Linux. This unofficial community port uses Rust, Tauri 2 and WebKitGTK to run the embedded official interface. It supports **X11 and XWayland on x86_64 Linux** without a Windows virtual machine or Wine.
 
-## 功能
+[Download releases](https://github.com/observer130/wuwa-tappo-linux/releases) · [Build guide](docs/building.md) · [Troubleshooting](docs/troubleshooting.md)
 
-- **官方桌宠主界面**：透明、无边框、全屏覆盖层，保留官方角色、宝箱、点击计数、设置入口与多语言文案。
-- **全局键盘、鼠标与手柄**：统计打字、点击与手柄按键；快捷键由后端全局匹配（支持自定义），并支持点击穿透和按角色区域命中。
-- **联机房间**：支持多人联机房间。
-- **系统托盘与原生菜单**：提供与官方一致的托盘菜单和桌宠右键菜单（打开背包/图鉴/合成/联机、设置、显示/隐藏、点击穿透、游戏模式、重启/退出）。
-- **设置面板**：语言、快捷键、开机自启、点击穿透、清除本地缓存与网络诊断等，与官方国服一致。
+## Install and run
 
-## 系统要求
+First, install the [runtime dependencies](docs/building.md#runtime-dependencies), including WebKitGTK 4.1 and GTK 3. Then choose the archive that matches **your game account’s server**.
 
-- **x86_64 Linux**，X11 或 XWayland。
-- **WebKitGTK 4.1**、GTK 3、`libsoup-3.0`、`libxkbcommon`；系统托盘需要 appindicator（见下方发行版命令）。
-- 预编译发布包在 Ubuntu 24.04 环境构建，要求 **glibc ≥ 2.39**（Ubuntu 24.04+、Fedora 40+、Arch 等）。更旧的发行版请从源码构建。
-- 读取全局键盘、鼠标和手柄需要当前用户属于 **`input` 组**。
+| Account | Release archive | App menu |
+| --- | --- | --- |
+| China (CN) | `wuwa-tappo-linux-cn-<version>-x86_64.tar.gz` | Wuwa Tappo CN Linux |
+| International (GLOBAL) | `wuwa-tappo-linux-global-<version>-x86_64.tar.gz` | Wuwa Tappo GLOBAL Linux |
 
-各发行版安装运行依赖：
+Extract the archive where you want to keep the app. Open a terminal in the extracted folder and run these commands in order as your regular user.
 
 ```bash
-# Arch Linux
-sudo pacman -S webkit2gtk-4.1 gtk3 libxkbcommon libappindicator-gtk3
-
-# Ubuntu 24.04 / Debian 13
-sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libxkbcommon0 libayatana-appindicator3-1
-
-# Fedora
-sudo dnf install webkit2gtk4.1 gtk3 libxkbcommon libappindicator-gtk3
+./install.sh
+./run.sh
 ```
 
-## 快速开始
+The installer adds an entry to your application menu and uses `sudo` if needed to add you to the `input` group. Membership grants read access to input devices, including keystrokes in other apps. After joining the group for the first time, sign out of Linux and back in so the new permissions apply however you launch the app. You can then start it from the application menu or run `./run.sh`.
 
-### 使用发布包
+*CN and GLOBAL cannot run at the same time. Quit the running app before switching regions.*
 
-从 [Releases](https://github.com/observer130/wuwa-tappo-linux/releases) 下载 `wuwa-tappo-linux-<version>-x86_64.tar.gz`，解压：
+### Sign-in and languages
 
-```bash
-# 可选：计算校验和，与 Release 页面该资产显示的 sha256 对比
-sha256sum wuwa-tappo-linux-x.y.z-1-x86_64.tar.gz
-tar -xzf wuwa-tappo-linux-x.y.z-1-x86_64.tar.gz
-cd wuwa-tappo-linux-x.y.z-1-x86_64
-./install.sh   # 加入 input 组、注册桌面菜单项
-./run.sh       # 启动
-```
+- **CN** — Open Settings and sign in with your Kuro account or game UID.
+- **GLOBAL** — Choose browser sign-in in the app, then follow the browser prompt to open Wuwa Tappo. If the browser doesn't open the app, run `./install.sh --register-callback` in the extracted folder to register the handler again, or check the [callback settings](docs/troubleshooting.md#the-browser-does-not-return-to-global).
 
-之后也可以在应用菜单搜索 **Wuwa Tappo CN Linux**。
+GLOBAL supports English, Traditional Chinese, Japanese, Korean, French, German, Spanish, Portuguese and Thai.
 
-> **推荐通过 `run.sh` 启动。** 它会应用 `input` 组、启动器互斥锁，并设置 `GDK_BACKEND=x11` 与 `WEBKIT_FORCE_COMPOSITING_MODE=1`。二进制本身也会在未显式指定时补齐这两个变量，并持有进程级实例锁，因此直接运行二进制也不会出现双实例；但 `run.sh` 仍是经过验证的启动方式。
+Before using browser sign-in or multiplayer on GLOBAL, read [what's been verified and the known limitations](docs/troubleshooting.md#global-verification).
 
-### 从源码构建
+### Desktop controls
 
-需要 Node.js 20+、Rust 1.97.1、7-Zip，以及 WebKitGTK 4.1 开发包。官方前端需要从 Windows 安装包中静态提取，后再嵌入二进制：
-
-```bash
-npm ci
-npm run upstream:update
-npm run icons
-npm run prepare:frontend
-cargo build --release --locked --manifest-path src-tauri/Cargo.toml
-mkdir -p bin && cp src-tauri/target/release/wuwatappo-linux bin/
-npm run package
-```
-
-完整步骤、手动提取、deb 打包和中国大陆镜像配置见 [docs/building.md](docs/building.md)。
-
-### 登录
-
-1. 打开设置入口，选择“通行证登录”或“游戏 UID 登录”。
-2. 使用自己的国服账号完成登录。登录态由 WebKitGTK 的 Cookie/LocalStorage 保存，不会上传到本仓库。
-3. 未登录时部分面板会停留在加载态，登录后由官方前端恢复。
-
-## 快捷键
-
-| 默认按键 | 行为 |
+| Default shortcut | Action |
 | --- | --- |
-| `F7` | 切换游戏模式（临时禁用与桌宠的交互） |
-| `F8` | 在多显示器之间切换主窗口 |
-| `F9` | 显示 / 隐藏桌宠 |
+| F7 | Toggle game mode to pause or resume interaction with the pet |
+| F8 | Switch displays |
+| F9 | Hide or show the pet, including bringing it back from the tray |
 
-关闭主窗口或任务栏关闭时，如果系统托盘可用，窗口会隐藏到托盘；退出请使用托盘菜单的“退出”（会先保存点击计数并断开联机）。如果托盘不可用（缺少 `libayatana-appindicator3` 等），关闭窗口会直接退出应用。`F9` 隐藏桌宠后进程仍在，再按一次 `F9` 即可恢复；窗口被隐藏到托盘时，`F9` 也会把窗口重新显示出来。
+Right-click the pet or tray icon to open Settings or adjust the pet's size and opacity. When a tray is available, closing the main window only hides the pet. Choose **Exit** from the tray menu to quit. Without a tray, closing the main window quits the app.
 
-## 数据与隐私
+### Upgrade and uninstall
 
-- 日志会对 URL 查询参数、token、Cookie、Authorization 等做脱敏；不会主动上传。
+**You can upgrade without uninstalling the old version.** The new version automatically reuses the sign-in state, settings and click counts stored in your user data directory for the same region.
 
-## 第三方内容与许可
+1. If the app starts automatically at login, turn that option off in the old version's settings, then quit the app.
+2. Download the new archive for the same region and extract it into a new folder.
+3. In the new folder, run `./install.sh` to update the menu entry, then run `./run.sh` to start the new version. The GLOBAL installer also tries to register the browser sign-in callback again.
+4. Once the new version works, re-enable startup at login if you want it, then delete the old folder. Do not run the old uninstaller, as it could remove the new version's menu entry.
 
-本仓库的**原创代码**采用 MIT 许可（见 [LICENSE](LICENSE)）。下列第三方内容不因随本仓库或发布包分发而改变其原有许可。
+**To uninstall**, disable startup at login and quit the app. Run `./install.sh --uninstall` in the current installation folder, then delete the extracted folder.
 
-### Wuwa Tappo 国服官方资源
+The uninstaller removes the application menu entry, icon and any GLOBAL sign-in callback pointing to that folder. It keeps your personal data and leaves your `input` group membership unchanged.
 
-本项目使用《鸣潮》桌宠 Wuwa Tappo 国服客户端的界面、角色、美术、音频、字体及其他内嵌资源，并通过官方服务完成登录、背包、联机等业务请求。
+## Build from source
 
-- 相关名称、商标、美术与素材版权归 **KURO GAMES** 与 **Irox Games** 及各自权利人所有。
-- 官方资源**不适用**本仓库的 MIT 许可；本项目仅用于个人桌面美化，不得用于商业再分发。
-- 官方下载入口：<https://download-mc-wuwatappo.kurogames-global.com/download/>
-- 构建所用版本、下载地址、大小、SHA-256 与 Tauri 签名：[`upstream-cn.json`](upstream-cn.json)。
+Install the [build dependencies](docs/building.md#build-dependencies), then run these commands from the repository root. Set `region` to `cn` or `global`.
 
-源码仓库不存放官方前端资源、Windows 安装包、账号、Cookie 或点击记录。构建与发布流程在本地从官方地址下载并校验安装包，再静态提取资源嵌入二进制。使用本项目仍需遵守官方服务条款；本项目与官方发行渠道无关。
+```bash
+region=global
+npm ci
+npm run assets:sync -- --region "$region"
+npm run build -- --region "$region"
+./run.sh --region "$region"
+```
 
-### 构建依赖
+The build verifies the pinned Windows installer and statically extracts and embeds its resources without running the installer. See the [architecture guide](docs/architecture.md) for details about the native bridge. Before reporting a problem, read the [issue reporting guide](docs/troubleshooting.md#report-a-problem).
 
-- **Tauri 2**、Rust crates：各自采用 MIT / Apache-2.0 等许可，版本锁定在 [`src-tauri/Cargo.lock`](src-tauri/Cargo.lock)。
-- **Node.js 包**（含 `@tauri-apps/cli`、`acorn`）：版本锁定在 [`package-lock.json`](package-lock.json)。
-- **7-Zip**：仅构建期用于静态解包官方安装包，不随应用分发。
-- **WebKitGTK / GTK / libsoup**：系统运行库，由发行版提供，遵循各自 LGPL 等许可。
+## Privacy and license
 
-### 字体与图像
+Sign-in and online features use the official services. The port stores redacted logs only on your device and adds no telemetry. Never share your user data directory, sign-in callback URLs or tokens.
 
-官方前端内嵌的思源黑体、GenSen Rounded、NanumGothic、Prompt 等字体，以及角色、宝箱、表情、徽章等图像，均来自官方安装包，版权归原权利人所有，不适用 MIT 许可。
+The project's original code is available under the [MIT license](LICENSE). Official names, artwork, audio, fonts and other assets belong to KURO GAMES, Irox Games and their respective owners. These assets remain subject to their own terms and fall outside the project's MIT license. Do not redistribute official assets commercially.
+
+Official downloads · [CN](https://download-mc-wuwatappo.kurogames-global.com/download/) · [GLOBAL](https://download-wutheringwaves-wuwatappo.kurogames-global.com/download/en/)

@@ -9,7 +9,7 @@ const contract = JSON.parse(fs.readFileSync(new URL('./contracts.json', import.m
 const runtimeCommands = contract.commands.filter(item => item.kind === 'application' && item.scopes.includes('application-runtime'));
 
 test('CN runtime and Windows installer have separate exhaustive inventories', () => {
-  assert.equal(runtimeCommands.length, 57);
+  assert.equal(runtimeCommands.length, 58);
   assert.equal(contract.commands.filter(item => item.kind === 'application' && item.scopes.includes('windows-installer')).length, 9);
   assert.equal(contract.commands.filter(item => item.kind === 'plugin').length, 116);
   assert.equal(contract.events.length, 70);
@@ -17,6 +17,7 @@ test('CN runtime and Windows installer have separate exhaustive inventories', ()
   assert.equal(contract.sourceApplication.entryModule, 'index-xsA2MGQ8.js');
   const lock = JSON.parse(fs.readFileSync(new URL('../upstream-cn.json', import.meta.url), 'utf8'));
   assert.equal(contract.sourceApplication.version, lock.version);
+  assert.match(contract.sourceApplication.assetSha256, /^[0-9a-f]{64}$/);
   assert.ok(!Object.hasOwn(contract.runtimeConstants, 'authCallbackScheme'));
   assert.ok(!contract.commands.some(item => item.name === 'plugin:deep-link|get_current'));
   assert.ok(!contract.events.some(item => item.name === 'deep-link://new-url'));
@@ -27,6 +28,20 @@ test('CN runtime and Windows installer have separate exhaustive inventories', ()
     assert.deepEqual(item.scopes, ['application-runtime']);
   }
   assert.ok(contract.commands.find(item => item.name === 'start_silent_nsis_install').scopes.every(scope => scope === 'windows-installer'));
+});
+
+test('commands reached through a wrapped invoke alias are still inventoried', () => {
+  const exit = contract.commands.find(item => item.name === 'exit_maintenance_app');
+  assert.ok(exit, 'exit_maintenance_app is missing from the CN inventory');
+  assert.ok(exit.callSites.some(site => site.wrapped === true && site.role === 'invoke'));
+  assert.ok(exit.callSites.some(site => /^n\(F\)\("exit_maintenance_app"\)$/.test(site.source)));
+});
+
+test('safe area response schema documents every field the native side returns', () => {
+  const entry = contract.commands.find(item => item.name === 'get_main_desktop_safe_area');
+  for (const field of ['insets', 'autoHideEdge', 'foregroundFullscreen', 'foregroundApplicationFullscreen']) {
+    assert.ok(Object.hasOwn(entry.response.properties, field), `${field} is missing from the response contract`);
+  }
 });
 
 test('all command and event evidence preserves JavaScript and UTF-8 byte ranges', () => {
@@ -159,11 +174,43 @@ test('AST inventory resolves short imports and dynamic destructuring without fol
     assert.notEqual(site.byteRange[0], site.charRange[0]);
     const globalApplication = application.replace("APP_REGION = 'CN'", "APP_REGION = 'GLOBAL'").replace("'cn-prod'", "'global-prod'");
     fs.writeFileSync(path.join(directory, 'app.js'), globalApplication);
-    const globalInventory = inventoryAssets(directory);
+    assert.throws(() => inventoryAssets(directory), /入口区域/);
+    const globalInventory = inventoryAssets(directory, 'global');
     assert.equal(globalInventory.runtimeConstants.clickCacheEnvironment, 'global-global-prod');
     assert.equal(globalInventory.commands.find(item => item.name === 'load_key_press_count').request.properties.environment.value, 'global-global-prod');
     assert.equal(inventory.commands.find(item => item.name === 'load_key_press_count').request.properties.environment.value, 'cn-cn-prod');
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('GLOBAL application, installer, deep-link and dialog scopes match the reviewed call sites', () => {
+  const global = JSON.parse(fs.readFileSync(new URL('./contracts-global.json', import.meta.url)));
+  const lock = JSON.parse(fs.readFileSync(new URL('../upstream-global.json', import.meta.url)));
+  assert.equal(global.sourceApplication.region, 'GLOBAL');
+  assert.equal(global.sourceApplication.version, lock.version);
+  assert.equal(global.sourceApplication.entryModule, 'index-0FdLwWnc.js');
+  assert.equal(global.sourceApplication.assetSha256, 'd75f6d8228e36db98a574f87acb36f4dad3fa3d593dfaef7ed1831935db42bfc');
+  assert.equal(global.runtimeConstants.clickCacheEnvironment, 'global-global-prod');
+  assert.equal(global.runtimeConstants.authCallbackScheme, 'wuwa-buddy');
+  const runtime = global.commands.filter(item => item.kind === 'application' && item.scopes.includes('application-runtime'));
+  assert.deepEqual(runtime.map(item => item.name), runtimeCommands.map(item => item.name));
+  assert.equal(runtime.filter(item => item.request?.properties.environment?.value === 'global-global-prod').length, 6);
+  assert.equal(global.commands.filter(item => item.kind === 'application' && item.scopes.includes('windows-installer')).length, 11);
+  assert.equal(global.commands.filter(item => item.kind === 'plugin').length, 120);
+  assert.equal(global.events.length, 71);
+  assert.equal(global.dynamicCalls.length, 19);
+  const command = name => global.commands.find(item => item.name === name);
+  for (const name of ['get_preferred_system_ui_languages', 'get_installed_app_locale',
+    'plugin:dialog|open', 'plugin:dialog|save', 'plugin:dialog|message']) {
+    assert.deepEqual(command(name).scopes, ['windows-installer']);
+  }
+  assert.deepEqual(command('plugin:deep-link|get_current').scopes, ['application-runtime']);
+  assert.deepEqual(global.events.find(item => item.name === 'deep-link://new-url').payload,
+    { type: 'array', items: { type: 'string' } });
+  for (const entry of [...global.commands, ...global.events]) for (const site of entry.callSites) {
+    assert.equal(site.charRange[1] - site.charRange[0], site.source.length);
+    assert.equal(site.byteRange[1] - site.byteRange[0], Buffer.byteLength(site.source));
+    assert.ok(site.context.includes(site.source));
   }
 });
