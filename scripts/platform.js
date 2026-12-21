@@ -3,7 +3,7 @@
 
   function cleanMessage(value) {
     if (typeof value !== 'string') return 'Error details unavailable';
-    if (/\b(?:token|access[_-]?token|refresh[_-]?token|id[_-]?token|infoToken|authorization|cookie|bearer|password|passwd|client[_-]?secret|sdk[_-]?openid)\b/i.test(value)) {
+    if (/\b(?:wuwa-buddy|overseas-oauth|state|code|cuid|puid|user_?id|uid|token|access[_-]?token|refresh[_-]?token|id[_-]?token|infoToken|authorization|cookie|bearer|password|passwd|client[_-]?secret|sdk[_-]?openid)\b/i.test(value)) {
       return 'Sensitive error message omitted';
     }
     return value
