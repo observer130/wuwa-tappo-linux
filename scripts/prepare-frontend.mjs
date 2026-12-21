@@ -5,6 +5,7 @@ import { verifyContract } from './verify-contract.mjs';
 import path from 'node:path';
 import {
   patchAbout,
+  patchGlobalAuth,
   patchChestTimers,
   patchCookieStorage,
   patchDomesticSdkUrls,
@@ -67,7 +68,8 @@ function patchOne(description, matches, patch) {
 patchOne('modal event bridge', name => /\/modalBridge-[^/]+\.js$/.test(name), patchLoginReady);
 patchOne('About view', (_, content) => content.includes('about_content') && content.includes('系统配置'), text => patchAbout(text, region));
 patchOne('chest timer view', (_, content) => content.includes('function lo(){if(!S.isLoggedIn){Qt.value=0'), patchChestTimers);
-if (!global) patchOne('login session restore', (_, content) => content.includes('function cn(e={}){return Z(),P("infoToken")?') && content.includes('根据 infoToken 恢复登录态失败'), patchSessionRestore);
+if (global) patchOne('GLOBAL login', (_, content) => content.includes('function bindOverseasAuthDeepLink('), patchGlobalAuth);
+else patchOne('login session restore', (_, content) => content.includes('function cn(e={}){return Z(),P("infoToken")?') && content.includes('根据 infoToken 恢复登录态失败'), patchSessionRestore);
 patchOne('plugin process relaunch', (_, content) => content.includes(RELAUNCH_SOURCES[region]), text => patchRelaunch(text, region));
 
 await rm(output, { recursive: true, force: true });

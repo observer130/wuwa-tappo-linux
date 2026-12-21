@@ -46,6 +46,14 @@ test('login tokens survive when WebKitGTK rejects tauri:// cookies', () => {
     `${patchCookieStorage(COOKIE_HELPERS)};globalThis.readCookie=getCookie;globalThis.writeCookie=setCookie;`,
     context,
   );
+  const second = { document: context.document, localStorage: context.localStorage, Date };
+  vm.runInNewContext(`${patchCookieStorage(COOKIE_HELPERS)};globalThis.readCookie=getCookie;`, second);
+  context.writeCookie('lang', 'zh-tw', 365);
+  assert.equal(second.readCookie('lang'), 'zh-tw');
+  context.writeCookie('lang', 'pt', 365);
+  assert.equal(second.readCookie('lang'), 'pt');
+  context.writeCookie('lang', '', -1);
+  assert.equal(second.readCookie('lang'), null);
   context.writeCookie('infoToken', 'token-value', 7);
   assert.equal(context.readCookie('infoToken'), 'token-value');
   assert.ok(store.has('wuwatappo-cookie-infoToken'));
@@ -53,6 +61,7 @@ test('login tokens survive when WebKitGTK rejects tauri:// cookies', () => {
   const renewedExpiry = new Date(Date.now() + 60_000);
   context.writeCookie('infoToken', 'renewed-token', renewedExpiry);
   assert.equal(context.readCookie('infoToken'), 'renewed-token');
+  assert.equal(second.readCookie('infoToken'), 'renewed-token');
   assert.equal(JSON.parse(store.get('wuwatappo-cookie-infoToken')).expires, renewedExpiry.getTime());
 
   context.writeCookie('infoToken', 'stale-token', new Date(Date.now() - 1));
@@ -65,6 +74,7 @@ test('login tokens survive when WebKitGTK rejects tauri:// cookies', () => {
 
   context.writeCookie('infoToken', 'renewed-token', renewedExpiry);
   context.writeCookie('infoToken', '', -1);
+  assert.equal(second.readCookie('infoToken'), null);
   assert.equal(context.readCookie('infoToken'), null);
   assert.equal(store.has('wuwatappo-cookie-infoToken'), false);
   assert.throws(() => patchCookieStorage('getCookie=e=>{}'), /cookie helpers changed/);

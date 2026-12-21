@@ -22,8 +22,13 @@ fn main() {
         }
         println!("{line}");
     }
+    let mut attrs = tauri_build::Attributes::new();
     if env::var("WUWA_REGION").as_deref() == Ok("global") {
         println!("cargo:rustc-cfg=wuwa_global");
+        attrs = attrs.plugin(
+            "deep-link",
+            tauri_build::InlinedPlugin::new().commands(&["get_current"]),
+        );
     }
-    tauri_build::build()
+    tauri_build::try_build(attrs).expect("tauri build")
 }

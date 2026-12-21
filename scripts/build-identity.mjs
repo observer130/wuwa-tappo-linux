@@ -30,6 +30,14 @@ export function buildConfig(region = 'cn') {
       longDescription: `Community port of the ${productName} desktop pet with embedded official frontend.`,
     },
   };
+  if (global) {
+    overlay.app = { security: { capabilities: ['desktop', {
+      identifier: 'global-auth', windows: ['main'], permissions: ['deep-link:allow-get-current'],
+    }] } };
+    overlay.bundle.linux = { deb: { files: {
+      '/usr/share/applications/wuwa-tappo-global-auth.desktop': 'wuwa-tappo-global-auth.desktop',
+    } } };
+  }
   return { ...source, productName, identifier, binary, overlay, target, icons, output,
     stamp: path.join(stage, 'identity.json') };
 }

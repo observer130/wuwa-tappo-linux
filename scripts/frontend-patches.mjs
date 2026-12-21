@@ -103,6 +103,13 @@ export function patchSessionRestore(source) {
   return source.replace(SESSION_RESTORE_SOURCE, replacement);
 }
 
+export const GLOBAL_PORT_LABELS = {
+  en: 'Unofficial community port', tw: '非官方社群移植版', jp: '非公式コミュニティ移植版',
+  kr: '비공식 커뮤니티 이식판', fr: 'Portage communautaire non officiel',
+  de: 'Inoffizielle Portierung der Community', es: 'Adaptación no oficial de la comunidad',
+  pt: 'Adaptação não oficial da comunidade', th: 'เวอร์ชันดัดแปลงโดยชุมชนอย่างไม่เป็นทางการ',
+};
+
 export function patchAbout(source, region = 'cn') {
   const headings = [...source.matchAll(/<h2 (data-v-[a-f0-9]+)>系统配置<\/h2>/g)];
   if (headings.length !== 1) {
@@ -114,9 +121,17 @@ export function patchAbout(source, region = 'cn') {
     throw new Error('Original remote About content changed; reconcile the Linux build information before building.');
   }
   const [remote, computed] = remotes[0];
-  const info = region === 'global'
-    ? `<h2 ${scope}>Wuwa Tappo GLOBAL Linux</h2><p ${scope}>Unofficial community port</p>`
-    : `<h2 ${scope}>Linux 社区移植版</h2><p ${scope}>Wuwa Tappo CN Linux · 非官方移植 ·</p>`;
+  if (region === 'global') {
+    if (source.split('s=f(()=>String(C.value))').length !== 2) throw new Error('GLOBAL About locale changed');
+    const banner = `<section class="about-section" ${scope}><h2 ${scope}>Wuwa Tappo GLOBAL Linux</h2><p ${scope}>`;
+    return source.replace(heading, `<h3 ${scope}>Windows</h3>`)
+      .replace(remote, `t=${computed}(()=>{
+        const labels=${JSON.stringify(GLOBAL_PORT_LABELS)};
+        const html=k("about_content")?String(v("about_content")).trim():"";
+        return ${JSON.stringify(banner)}+(labels[s.value]||labels.en)+"</p></section>"+html.replace("系统配置","Windows")
+      })`);
+  }
+  const info = `<h2 ${scope}>Linux 社区移植版</h2><p ${scope}>Wuwa Tappo CN Linux · 非官方移植 ·</p>`;
   const banner = `<section class="about-section" ${scope}>${info}</section>`;
   return source
     .replace(heading, `${info}<h3 ${scope}>Windows 原版系统配置</h3>`)
@@ -175,4 +190,32 @@ export function patchMainTitle(source, productName) {
   const anchor = 'const t=i18n.global.t("native_window_title"),n=APP_DISPLAY_NAME.trim()||(typeof t=="string"?t.trim():"");if(n)try{await e.setTitle(n)}';
   if (source.split(anchor).length !== 2) throw new Error('Expected one main window title sync.');
   return source.replace(anchor, () => anchor.replace('e.setTitle(n)', `e.setTitle(${JSON.stringify(productName)})`));
+}
+
+export const GLOBAL_BIND = 'bound=!0;try{const t=await getCurrent();t?.length&&handleRawUrls(t)}catch(t){console.warn("[overseas-auth] getCurrent failed:",t)}try{unlisten=await onOpenUrl(t=>{handleRawUrls(t)})}';
+export const GLOBAL_RESTORE = 'const t=getCookie("infoToken");return await hydrateAuthStoreFromCookies(),!startupRenewAttempted&&t&&getCookie("infoToken")===t';
+
+export function patchGlobalAuth(source) {
+  for (const anchor of [GLOBAL_BIND, GLOBAL_RESTORE]) {
+    if (source.split(anchor).length !== 2) throw new Error('GLOBAL auth anchor changed or duplicated');
+  }
+  // Treat the public event only as a wakeup. Drain twice to close the
+  // get_current/listen race, keeping state validation in the official handler.
+  return source.replace(GLOBAL_BIND, `bound=!0;
+    const drain=async()=>{
+      try {const urls=await getCurrent();if(urls?.length)await handleRawUrls(urls)}
+      catch {console.warn("[overseas-auth] callback unavailable")}
+    };
+    await drain();
+    try {unlisten=await onOpenUrl(drain);await drain()}`)
+    .replace(GLOBAL_RESTORE, `const t=getCookie("infoToken");
+      for(let attempt=0;;attempt++){
+        if(!t||getCookie("infoToken")!==t)return false;
+        try {await hydrateAuthStoreFromCookies();break}
+        catch(error){
+          if(attempt>=2||parseApiErrorCode(error)!=null||!["network_error","timeout"].includes(diagnosticErrorCode(error)))throw error;
+          await new Promise(resolve=>setTimeout(resolve,1000*(attempt+1)));
+        }
+      }
+      return !startupRenewAttempted&&t&&getCookie("infoToken")===t`);
 }

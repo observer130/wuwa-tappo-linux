@@ -133,7 +133,12 @@ pub(crate) fn request_restart(app: &AppHandle) -> Result<(), String> {
         }
     };
     let mut command = Command::new(executable);
-    command.args(std::env::args_os().skip(1));
+    command.env_remove("GIO_LAUNCHED_DESKTOP_FILE_PID");
+    // Never replay a desktop URL or an arbitrary launcher argument.
+    #[cfg(debug_assertions)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--self-test")) {
+        command.arg("--self-test");
+    }
     // The parent keeps its descriptor until normal shutdown. A failed exec
     // therefore needs no lock rollback, even when another launcher races us.
     match app

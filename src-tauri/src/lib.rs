@@ -1,3 +1,5 @@
+#[cfg(wuwa_global)]
+mod auth_callback;
 mod geometry;
 mod input;
 mod interaction;
@@ -84,6 +86,14 @@ pub fn run() {
         println!("{}", env!("WUWA_MARKER"));
         return;
     }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--auth-callback")) {
+        #[cfg(wuwa_global)]
+        if auth_callback::forward().is_ok() {
+            return;
+        }
+        eprintln!("Cannot deliver login callback. Check the GLOBAL installation and quit any CN instance.");
+        std::process::exit(1);
+    }
     gtk::glib::set_prgname(Some(env!("WUWA_BINARY")));
     install_crypto_provider();
     // This lock covers direct binary launches and desktop entries that bypass
@@ -99,7 +109,16 @@ pub fn run() {
             return;
         }
     });
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(wuwa_global)]
+    let builder = match auth_callback::bind() {
+        Ok(listener) => builder.plugin(auth_callback::plugin(listener)),
+        Err(_) => {
+            eprintln!("Cannot secure GLOBAL login socket.");
+            return;
+        }
+    };
+    let app = builder
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .manage(windows::WindowState::default())

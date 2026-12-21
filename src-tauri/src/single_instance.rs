@@ -140,7 +140,7 @@ fn try_lock(file: File) -> io::Result<Option<InstanceLock>> {
     }
 }
 
-fn lock_path() -> PathBuf {
+pub(crate) fn lock_path() -> PathBuf {
     lock_path_for(std::env::var_os("XDG_RUNTIME_DIR"), unsafe {
         libc::getuid()
     })
