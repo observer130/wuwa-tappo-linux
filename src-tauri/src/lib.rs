@@ -1,6 +1,7 @@
 mod geometry;
 mod input;
 mod interaction;
+mod ipc;
 mod layout;
 mod lifecycle;
 mod logging;
@@ -19,72 +20,54 @@ use tauri::{
     Emitter, Listener, Manager,
 };
 
-const SYSTEM_COMMANDS: &[&str] = &[
-    "write_app_log",
-    "get_track_os_info",
-    "get_boot_diagnostics",
-    "check_app_update",
-    "is_devtools_hotkeys_build",
-    "is_internal_testing_build",
-    "is_elevated_autostart_enabled",
-    "set_elevated_autostart",
-];
-
 fn handle(invoke: Invoke) -> bool {
     let command = invoke.message.command().to_string();
-    if windows::COMMANDS.contains(&command.as_str()) || SYSTEM_COMMANDS.contains(&command.as_str())
-    {
-        let args = match invoke.message.payload() {
-            InvokeBody::Json(value) => value.clone(),
-            InvokeBody::Raw(_) => {
-                invoke
-                    .resolver
-                    .reject("Native commands require JSON arguments");
-                return true;
-            }
-        };
-        let app = invoke.message.webview().app_handle().clone();
-        let label = invoke.message.webview().label().to_string();
-        if SYSTEM_COMMANDS.contains(&command.as_str()) {
+    let Some(spec) = ipc::find(&command) else {
+        return false;
+    };
+    let label = invoke.message.webview().label().to_string();
+    if let Err(error) = spec.authorize(&label) {
+        invoke.resolver.reject(error);
+        return true;
+    }
+    if spec.strategy() == ipc::Strategy::Tauri {
+        return ipc::dispatch_tauri(invoke);
+    }
+    let args = match invoke.message.payload() {
+        InvokeBody::Json(value) => value.clone(),
+        InvokeBody::Raw(_) => {
+            invoke
+                .resolver
+                .reject("Native commands require JSON arguments");
+            return true;
+        }
+    };
+    let app = invoke.message.webview().app_handle().clone();
+    match spec.strategy() {
+        ipc::Strategy::Blocking => {
             invoke.resolver.respond_async(async move {
                 tauri::async_runtime::spawn_blocking(move || {
-                    system::dispatch(&app, &command, &args)
-                        .unwrap_or_else(|| Err(format!("Unhandled system command {command}")))
+                    spec.dispatch_json(&app, &label, &args)
                 })
                 .await
                 .map_err(|error| tauri::ipc::InvokeError::from(error.to_string()))?
                 .map_err(tauri::ipc::InvokeError::from)
             });
-        } else {
+        }
+        ipc::Strategy::MainThread => {
             let handle = app.clone();
             let resolver = invoke.resolver;
             let fallback = resolver.clone();
             if let Err(error) = app.run_on_main_thread(move || {
-                let result = windows::dispatch(&handle, &label, &command, &args);
+                let result = spec.dispatch_json(&handle, &label, &args);
                 resolver.respond(result.map_err(tauri::ipc::InvokeError::from));
             }) {
                 fallback.reject(error.to_string());
             }
         }
-        return true;
+        ipc::Strategy::Tauri => unreachable!(),
     }
-    let handler: fn(Invoke) -> bool = tauri::generate_handler![
-        storage::load_key_press_count,
-        storage::save_key_press_count,
-        storage::load_cumulative_click_count,
-        storage::save_cumulative_click_count,
-        storage::load_reset_click_archive,
-        system::run_network_diagnostics,
-        shortcuts::get_app_shortcuts,
-        shortcuts::set_app_shortcuts,
-        shortcuts::set_shortcut_capture,
-        input::get_input_status,
-        input::resume_input_monitor,
-        socket::native_ws_connect,
-        socket::native_ws_send,
-        socket::native_ws_close,
-    ];
-    handler(invoke)
+    true
 }
 
 /// rustls 0.23 requires a process-level crypto provider. tokio-tungstenite
