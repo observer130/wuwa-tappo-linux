@@ -159,6 +159,10 @@ fn lock_path_for(runtime_dir: Option<OsString>, uid: u32) -> PathBuf {
 mod tests {
     use super::*;
 
+    // fork temporarily duplicates every open flock in the test process,
+    // including unrelated CLOEXEC descriptors, until the child execs.
+    static PROCESS_TEST: Mutex<()> = Mutex::new(());
+
     fn temporary_lock() -> PathBuf {
         use std::sync::atomic::{AtomicU32, Ordering};
         static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -189,6 +193,7 @@ mod tests {
 
     #[test]
     fn second_launch_is_rejected_and_lock_is_released_on_drop() {
+        let _guard = PROCESS_TEST.lock().unwrap();
         let path = temporary_lock();
         let first = acquire_at(&path)
             .expect("open lock")
@@ -205,6 +210,7 @@ mod tests {
 
     #[test]
     fn failed_exec_keeps_competitors_out() {
+        let _guard = PROCESS_TEST.lock().unwrap();
         let path = temporary_lock();
         let shared = SharedLock::new(acquire_at(&path).unwrap().unwrap());
         let result = shared.spawn_replacement(Command::new(path.join("missing")));
@@ -229,6 +235,7 @@ mod tests {
             drop(lock);
             return;
         }
+        let _guard = PROCESS_TEST.lock().unwrap();
         let path = temporary_lock();
         let shared = SharedLock::new(acquire_at(&path).unwrap().unwrap());
         let mut command = Command::new(std::env::current_exe().unwrap());
@@ -250,6 +257,7 @@ mod tests {
 
     #[test]
     fn shared_lock_can_be_released_before_exit() {
+        let _guard = PROCESS_TEST.lock().unwrap();
         let path = temporary_lock();
         let first = acquire_at(&path)
             .expect("open lock")
