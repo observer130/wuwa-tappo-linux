@@ -4,6 +4,8 @@
 
 把《鸣潮》官方桌宠 **Wuwa Tappo 国服** 的完整官方桌面端移植到 Linux。界面、角色、字体与在线协议保持官方原样，原生后端使用 **Rust + Tauri 2 + WebKitGTK** 重建，不需要 Wine 或虚拟机。
 
+源码也支持构建 **GLOBAL 国际服**。两区可并排安装，登录数据、计数、日志和自启动项各自独立，同一时间只能运行一个区。GLOBAL 的浏览器登录回调和原生网络能力有限，见[区域与功能限制](docs/troubleshooting.md)。下文功能与登录说明以 CN 为准。
+
 ## 功能
 
 - **官方桌宠主界面**：透明、无边框、全屏覆盖层，保留官方角色、宝箱、点击计数、设置入口与多语言文案。
@@ -57,14 +59,13 @@ cd wuwa-tappo-linux-x.y.z-1-x86_64
 
 ```bash
 npm ci
-npm run upstream:update
-npm run icons
-npm run prepare:frontend
-cargo build --release --locked --manifest-path src-tauri/Cargo.toml
-npm run package
+REGION=cn  # 国际服使用 global
+npm run assets:sync -- --region "$REGION"
+npm run build -- --region "$REGION"
+npm run package -- --region "$REGION"
 ```
 
-完整步骤、手动提取、deb 打包和中国大陆镜像配置见 [docs/building.md](docs/building.md)。
+解压时请为两区使用不同目录。GLOBAL 包名为 `wuwa-tappo-linux-global-<version>-x86_64.tar.gz`，菜单项为 **Wuwa Tappo GLOBAL Linux**。完整步骤、手动提取、deb 打包和中国大陆镜像配置见 [docs/building.md](docs/building.md)。
 
 ### 登录
 

@@ -29,7 +29,7 @@ sudo dnf install gcc gcc-c++ make pkgconf-pkg-config openssl-devel nodejs npm 7z
 
 ## 获取官方前端
 
-官方前端来自 Windows 安装包，**不进入 git**。推荐让脚本读取 `upstream-cn.json`，下载、校验 SHA-256 并静态提取：
+官方前端来自 Windows 安装包，**不进入 git**。同步、契约、前端准备、开发、构建与打包命令支持 `--region cn` 和 `--region global`，省略时使用 CN。以下示例更新 CN 锁并静态提取：
 
 ```bash
 npm ci
@@ -42,7 +42,21 @@ npm run upstream:update      # 等价于 node scripts/sync-upstream.mjs --update
 node scripts/sync-upstream.mjs
 ```
 
-同步脚本先校验安装包，再把提取结果写到 `.work/` 暂存目录，然后切换 `frontend/`、写入 `.work/upstream-extraction.json`，最后用同目录临时文件加 rename 原子替换 `upstream-cn.json`。任一步失败都会恢复旧的 `frontend/`、锁文件与提取报告，不留下半更新的 frontend 或截断的锁文件；成功后才清理暂存与备份。若回滚本身失败，暂存目录会连同旧前端、旧锁文件与旧报告备份一起保留，错误信息会给出可恢复位置。
+| 区域 | 来源锁 | 原始前端 | 缓存、暂存与提取报告目录 | 契约快照 |
+| --- | --- | --- | --- | --- |
+| cn | `upstream-cn.json` | `frontend/` | `.work/` | `tests/contracts.json` |
+| global | `upstream-global.json` | `.work/global/frontend/` | `.work/global/` | `tests/contracts-global.json` |
+
+`assets:sync` 按本区锁校验大小和 SHA-256。仅 `upstream:check` 和 `upstream:update` 查询本区活动配置与版本指针，拒绝跨区来源和重定向。更新时从本区清单下载，记录 Tauri 签名字段（不独立验签），计算新摘要，同版本内容变化会中止。同步在暂存目录静态提取并检查入口区域与计数环境，再切换本区前端、写入 `upstream-extraction.json`，最后原子替换需更新的锁。失败时只回滚本区，回滚失败则保留备份并提示恢复位置。
+
+```bash
+npm run upstream:check -- --region global
+npm run upstream:update -- --region global
+# 离线复盘使用已锁定的本地安装包，无须执行上面的联网命令
+npm run assets:sync -- --region cn --installer /path/to/cn-setup.exe
+npm run assets:sync -- --region global --installer /path/to/global-setup.exe
+npm run contract:check:all
+```
 
 `--update-lock` 遇到与当前锁定版本相同但安装包大小或 SHA-256 已变化的资源时会直接拒绝并提示核对官方发布与版本号，不会替换 frontend、锁文件或提取报告；同版本且内容一致时允许更新锁中的 URL、签名等元数据，版本号变化时按新版本正常更新。
 
@@ -59,18 +73,41 @@ node scripts/extract-assets.mjs \
 
 ## 准备并构建
 
-```bash
-npm run icons              # 从 frontend/app-icon.png 生成 Tauri 图标
-npm run prepare:frontend   # 复制到 build/frontend 并打 Linux 补丁
-cargo build --release --locked --manifest-path src-tauri/Cargo.toml
-npm run package            # 生成 dist/wuwa-tappo-linux-<version>-x86_64.tar.gz
-```
-
-也可以生成 deb（需要 `dpkg` 工具链）：
+在仓库根目录运行。以下命令以 GLOBAL 为例，构建 CN 时把 `global` 改为 `cn`。无参数命令兼容 CN，发布时显式指定区域。
 
 ```bash
-npm run build              # tauri build --bundles deb
+npm run assets:sync -- --region global
+npm run build -- --region global
+npm run package -- --region global
+VERSION="$(node -p "require('./package.json').version")"
+(cd dist && sha256sum -c "wuwa-tappo-linux-global-${VERSION}-x86_64.tar.gz.sha256")
 ```
+
+`build` 会从本区官方图标生成图标集，校验本区契约，准备嵌入前端并通过 Tauri CLI 生成 release 二进制和 deb。开发运行使用 `npm run dev -- --region global`。GLOBAL 功能限制见[故障排查](troubleshooting.md)。
+
+| 构建项目 | CN | GLOBAL |
+| --- | --- | --- |
+| 嵌入前端 | `build/frontend/` | `build/global/frontend/` |
+| 图标 | `src-tauri/icons/` | `build/global/icons/` |
+| Cargo target | `src-tauri/target/` | `src-tauri/target/global/` |
+| 可执行文件 | `wuwatappo-linux` | `wuwatappo-global-linux` |
+| tar.gz 前缀 | `wuwa-tappo-linux-` | `wuwa-tappo-linux-global-` |
+
+二进制位于对应 target 的 `release/`，deb 位于 `release/bundle/deb/`。可以用二进制的 `--build-info` 参数离线查看编译身份。打包检查本区锁、快照、前端和图标指纹与二进制记录是否一致，拒绝占位页、错区及陈旧产物。校验失败时重新执行本区 `build`，不要手改 `identity.json`。
+
+### 直接使用 Cargo
+
+先执行本区的 `prepare:frontend`。CN 保持默认 Cargo 命令。GLOBAL 必须同时指定区域和独立 target，直接 Cargo 输出使用 crate 名称 `wuwatappo-linux`，仅用于本地编译验证。生成带独立文件名的 GLOBAL 安装包请用上面的 `npm run build`。
+
+```bash
+npm run prepare:frontend -- --region global
+WUWA_REGION=global CARGO_TARGET_DIR="$PWD/src-tauri/target/global" \
+  cargo test --locked --manifest-path src-tauri/Cargo.toml
+WUWA_REGION=global CARGO_TARGET_DIR="$PWD/src-tauri/target/global" \
+  cargo build --release --locked --manifest-path src-tauri/Cargo.toml
+```
+
+在有 X11 的环境下，可用相同的区域和 target 环境变量执行 `cargo run --locked --manifest-path src-tauri/Cargo.toml --example identity_probe`。探针在临时 HOME 中验证应用路径和自启动项，不需要登录。
 
 deb 适合发行版打包测试；它不会把用户加入 `input` 组，安装后需手动执行 `sudo usermod -aG input "$USER"` 并重新登录。桌面菜单直接启动时，二进制会自行设置透明窗口所需环境变量。
 
@@ -92,14 +129,15 @@ npm run test:rust
 
 | 补丁 | 目的 |
 | --- | --- |
-| `patchDomesticSdkUrls` | 把官方协议相对 SDK 地址改为 HTTPS，适配 `tauri://localhost` |
+| `patchMainTitle` | 保持主窗口标题与本区桌面项一致 |
+| `patchDomesticSdkUrls` | 仅 CN。把官方协议相对 SDK 地址改为 HTTPS，适配 `tauri://localhost` |
 | `patchCookieStorage` | WebKitGTK 不向 `tauri://` 暴露 JavaScript Cookie；把登录 token 镜像到同源 LocalStorage，重启后仍能恢复登录 |
 | `patchLoginReady` | 登录窗口监听器挂载后回报 `login_window_ready`，消除首帧竞态 |
 | `patchRelaunch` | 重启改走原生命令，避免 process 插件在主线程同步拆除 WebKitGTK 导致卡死 |
-| `patchSessionRestore` | 冷启动网络未就绪时对传输失败重试 3 次；鉴权拒绝仍立即登出 |
+| `patchSessionRestore` | 仅 CN。冷启动网络未就绪时对传输失败重试 3 次；鉴权拒绝仍立即登出 |
 | `patchChestTimers` | 避免宝箱按钮停留在加载/灰色状态，并保留悬停与“总是展示宝箱”的倒计时行为 |
-| `patchAbout` | 关于页标注“Linux 社区移植版”，并把原 Windows 配置改为二级标题 |
-| `patchIndexLanguage` | `<html lang>` 设为 `zh-CN` |
+| `patchAbout` | 关于页标注所选区域及 Linux 社区移植身份，区分原 Windows 配置说明 |
+| `patchIndexLanguage` | 仅 CN。`<html lang>` 设为 `zh-CN` |
 | `patchPetCursor` | 把前端命令的光标 kind 镜像进 CSS 自定义属性，让 WebKitGTK 的重算结果与原生光标一致，停止桌宠手形闪烁 |
 
 每个函数都会校验锚点数量，锚点不匹配时抛错。官方升级后先运行 `npm test` 与 `npm run prepare:frontend`，按报错更新锚点，不要静默跳过。
@@ -121,22 +159,26 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml  # 若出现未注册�
 3. 在本地验证登录、面板、输入计数、快捷键和联机。
 4. 更新版本号（`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`tauri.conf.json`）。
 
-`upstream-cn.json` 由 `sync-upstream` 维护，包含官方下载地址、大小、SHA-256 和 Tauri 签名，请勿手工编造。
+`upstream-cn.json` 和 `upstream-global.json` 由 `sync-upstream` 维护，包含官方下载地址、大小、SHA-256 和 Tauri 签名，请勿手工编造。
 
 ## 契约快照校验
 
-`tests/contracts.json` 是官方前端静态盘点的快照，记录命令、事件、调用证据、请求/响应/payload schema 与资源指纹，作为 Rust 实现必须对齐的契约基准。
+两区快照分别来自各自的官方前端静态盘点，记录命令、事件、调用证据、请求/响应/payload schema 与资源指纹，作为 Rust 实现必须对齐的契约基准。
 
 ```bash
 npm run contract:check                              # 默认比对 frontend/assets 与 tests/contracts.json
-node scripts/verify-contract.mjs [assets 目录] [快照路径]  # 显式指定路径
+npm run contract:check -- --region global
+npm run inventory -- --region global              # 审核来源后重建 GLOBAL 快照
+node scripts/verify-contract.mjs [--region cn|global] [assets 目录] [快照路径]  # 显式指定路径
 ```
 
-校验会从官方前端重新盘点并按 `sourceApplication`、`runtimeConstants`、`bootContract`、`nativeAliases`、`commands`、`events`、`schema`、`evidence`、`version/fingerprint`、`dynamicCalls` 分组报告差异；完全一致时输出当前版本、命令与事件计数以及资源指纹。缺少 `frontend/assets`、契约快照缺失或不是合法 JSON 时校验直接失败并提示准备方式，不会跳过检查，也不会发起网络请求。
+校验会从官方前端重新盘点并按 `sourceApplication`、`runtimeConstants`、`bootContract`、`nativeAliases`、`commands`、`events`、`schema`、`evidence`、`version/fingerprint`、`dynamicCalls` 分组报告差异；完全一致时输出当前版本、命令与事件计数以及资源指纹。缺少所选区域的 assets 目录、契约快照缺失或不是合法 JSON 时校验直接失败并提示准备方式，不会跳过检查，也不会发起网络请求。
+
+版本号取自本区锁，入口区域和计数环境从 JS 静态解析。盘点沿路由中的静态导入、字面量动态导入和再导出跟踪依赖，仅安装或卸载路由可达的模块归入 `windows-installer`。共享依赖保留桌面覆盖。更新快照时审查调用证据和手写 schema，排除密钥和真实账号数据。
 
 资源指纹保存在 `sourceApplication.assetSha256`：递归读取 assets 目录内全部常规文件（忽略符号链接等非常规文件），按 POSIX 相对路径的 UTF-16 代码单元顺序排序后，对每个文件依次喂入 `相对路径`、`NUL`、文件内容的 SHA-256 十六进制、换行符，再整体计算 SHA-256。结果不受 locale、文件时间戳或平台路径分隔符影响。
 
-`contract:check` 报告差异时，先确认官方前端来源与差异类别：同一版本号下 `assetSha256` 不同说明官方前端文件内容发生变化；`upstream-cn.json` 版本号已更新但前端未同步时，快照的版本号会不同而 `assetSha256` 保持不变。确认资源无误后运行 `npm run inventory`（等价于 `node scripts/inventory-contract.mjs frontend/assets tests/contracts.json`）重新生成 `tests/contracts.json`，按差异更新 Rust 命令、事件或盘点逻辑，再运行 `npm run contract:check` 与 `npm test`。
+`contract:check` 报告差异时，先确认官方前端来源与差异类别：同一版本号下 `assetSha256` 不同说明官方前端文件内容发生变化；本区锁版本号已更新但前端未同步时，快照的版本号会不同而 `assetSha256` 保持不变。以 CN 为例，确认资源无误后运行 `npm run inventory`（等价于 `node scripts/inventory-contract.mjs frontend/assets tests/contracts.json`）重新生成 `tests/contracts.json`，按差异更新 Rust 命令、事件或盘点逻辑，再运行 `npm run contract:check` 与 `npm test`。
 
 ## 中国大陆网络
 
@@ -157,4 +199,4 @@ npm 可设置 `npm_config_registry=https://registry.npmmirror.com`，或使用 `
 
 ## 发布
 
-发布包由本地 `npm run package` 生成（见上文构建步骤），不包含账号数据或构建机缓存。发布前运行 `npm test` 与 `npm run test:rust`。分支策略、版本号位置与 Release Notes 格式见仓库根目录 `AGENTS.md`。
+各区发布包由本地 `npm run package -- --region <cn|global>` 生成（见上文构建步骤），不包含账号数据或构建机缓存。发布前运行 `npm test` 与 `npm run test:rust`。分支策略、版本号位置与 Release Notes 格式见仓库根目录 `AGENTS.md`。

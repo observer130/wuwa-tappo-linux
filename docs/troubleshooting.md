@@ -1,6 +1,12 @@
 # 故障排查
 
-先看日志：
+## 区域与功能限制
+
+CN 和 GLOBAL 可以分别安装，一次只能运行一个。切换前请从托盘退出当前实例。两区都启用自启动时只有先获得锁的实例能启动，建议只为常用区域开启自启动。
+
+GLOBAL 使用官方国际服界面。英文界面下，托盘的“窗口大小”和“窗口透明度”子菜单标题仍显示中文。浏览器登录回调尚不可用，UID 登录及联机未验证。原生 WebSocket、网络诊断、国服账号历史和国服登录恢复重试均不在 GLOBAL 启用。下文的国服登录和网络排查步骤仅适用于 CN。
+
+日志位于 `$XDG_DATA_HOME/dev.w33d.wuwatappo.<region>.linux/logs/app.log`，默认数据根目录为 `~/.local/share`。把 `<region>` 替换为 `cn` 或 `global`。下面用 CN 的默认路径查看日志。
 
 ```bash
 tail -n 200 ~/.local/share/dev.w33d.wuwatappo.cn.linux/logs/app.log
@@ -176,23 +182,15 @@ wss://api-mc-wuwatappo.kurogames-global.com/socket.io/
 
 ## 启动时提示已在运行
 
-如果系统托盘可用，主窗口或任务栏的关闭操作会隐藏到托盘，退出请使用托盘菜单的“退出”。如果托盘不可用，关闭窗口会直接退出应用。如果你用 `F9` 隐藏了桌宠，进程会继续运行，再按一次 `F9` 即可恢复；窗口被隐藏到托盘时，`F9` 也会恢复窗口。也可以手动退出：
+如果系统托盘可用，主窗口或任务栏的关闭操作会隐藏到托盘，退出请使用托盘菜单的“退出”。如果托盘不可用，关闭窗口会直接退出应用。如果你用 `F9` 隐藏了桌宠，进程会继续运行，再按一次 `F9` 即可恢复；窗口被隐藏到托盘时，`F9` 也会恢复窗口。请先检查两区进程及共享锁的持有者。
 
 ```bash
-pkill -x wuwatappo-linux
-```
-
-如果进程确实已经不存在，仍提示占用，再清理锁：
-
-```bash
-pgrep -ax wuwatappo-linux
+pgrep -af '(^|/)wuwatappo(-global)?-linux( |$)'
 RUNTIME="${XDG_RUNTIME_DIR:-/tmp}"
 SUFFIX=""
 [[ -n "${XDG_RUNTIME_DIR:-}" ]] || SUFFIX="-$(id -u)"
 fuser -v "$RUNTIME/wuwa-tappo-linux$SUFFIX.lock"
 fuser -v "$RUNTIME/wuwa-tappo-linux$SUFFIX.instance.lock"
-rm -f "$RUNTIME/wuwa-tappo-linux$SUFFIX.lock" \
-      "$RUNTIME/wuwa-tappo-linux$SUFFIX.instance.lock"
 ```
 
 不要在实例仍在运行时删除锁文件，否则可能启动第二个实例。`run.sh` 持有启动器锁；二进制自身还会持有进程级实例锁，因此直接运行 `bin/wuwatappo-linux` 也会被拦截。两把锁都由内核在进程退出时释放，锁 fd 不会继承给 WebKit 子进程。
@@ -220,6 +218,8 @@ Linux 托盘后端（libappindicator）不向应用上报图标点击事件，�
 升级方式是下载新版 tar.gz 覆盖安装（见 [README](../README.md) 的安装步骤），本地配置与点击计数保存在应用数据目录，覆盖不会丢失。
 
 ## 彻底重置
+
+以下示例仅针对 CN 的默认数据路径。GLOBAL 的目录名为 `dev.w33d.wuwatappo.global.linux`。先退出应用并核对区域与数据根目录。
 
 ```bash
 pkill -f wuwatappo-linux || true
