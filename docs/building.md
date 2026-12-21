@@ -109,6 +109,8 @@ WUWA_REGION=global CARGO_TARGET_DIR="$PWD/src-tauri/target/global" \
 
 在有 X11 的环境下，可用相同的区域和 target 环境变量执行 `cargo run --locked --manifest-path src-tauri/Cargo.toml --example identity_probe`。探针在临时 HOME 中验证应用路径和自启动项，不需要登录。
 
+GLOBAL deb 额外安装 `/usr/share/applications/wuwa-tappo-global-auth.desktop`。GLOBAL 源码构建后用 `./install.sh --region global --register-callback` 注册本地 release 二进制。请勿同时使用不同副本接收回调。
+
 deb 适合发行版打包测试；它不会把用户加入 `input` 组，安装后需手动执行 `sudo usermod -aG input "$USER"` 并重新登录。桌面菜单直接启动时，二进制会自行设置透明窗口所需环境变量。
 
 ### 没有官方资源时只做编译检查
@@ -134,7 +136,8 @@ npm run test:rust
 | `patchCookieStorage` | WebKitGTK 不向 `tauri://` 暴露 JavaScript Cookie；把登录 token 镜像到同源 LocalStorage，重启后仍能恢复登录 |
 | `patchLoginReady` | 登录窗口监听器挂载后回报 `login_window_ready`，消除首帧竞态 |
 | `patchRelaunch` | 重启改走原生命令，避免 process 插件在主线程同步拆除 WebKitGTK 导致卡死 |
-| `patchSessionRestore` | 仅 CN。冷启动网络未就绪时对传输失败重试 3 次；鉴权拒绝仍立即登出 |
+| `patchSessionRestore` | 仅 CN。冷启动网络未就绪时对传输失败最多尝试 3 次；鉴权拒绝仍立即登出 |
+| `patchGlobalAuth` | 仅 GLOBAL。在注册深链监听前后读取回调。恢复登录时仅对网络错误和超时再试两次，等待 1 秒和 2 秒，账号变化后停止重试 |
 | `patchChestTimers` | 避免宝箱按钮停留在加载/灰色状态，并保留悬停与“总是展示宝箱”的倒计时行为 |
 | `patchAbout` | 关于页标注所选区域及 Linux 社区移植身份，区分原 Windows 配置说明 |
 | `patchIndexLanguage` | 仅 CN。`<html lang>` 设为 `zh-CN` |

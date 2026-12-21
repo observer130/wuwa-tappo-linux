@@ -4,7 +4,13 @@
 
 把《鸣潮》官方桌宠 **Wuwa Tappo 国服** 的完整官方桌面端移植到 Linux。界面、角色、字体与在线协议保持官方原样，原生后端使用 **Rust + Tauri 2 + WebKitGTK** 重建，不需要 Wine 或虚拟机。
 
-源码也支持构建 **GLOBAL 国际服**。两区可并排安装，登录数据、计数、日志和自启动项各自独立，同一时间只能运行一个区。GLOBAL 的浏览器登录回调和原生网络能力有限，见[区域与功能限制](docs/troubleshooting.md)。下文功能与登录说明以 CN 为准。
+源码也支持构建 **GLOBAL 国际服**。两区可并排安装，登录数据、计数、日志和自启动项各自独立，同一时间只能运行一个区。GLOBAL 已提供浏览器回调入口，真实账号登录和联机尚未验证，见[区域与功能限制](docs/troubleshooting.md)。下文功能与登录说明以 CN 为准。
+
+### GLOBAL 浏览器登录
+
+解压 GLOBAL 包后，可用普通用户执行 `./install.sh --register-callback`，只注册浏览器回调，无需修改输入设备权限。完整安装也会尝试注册。deb 已包含协议入口。移动解压目录后请重新注册。GLOBAL 保留官方九种语言，简体中文环境默认回退到英语。
+
+**GLOBAL on Linux** — Run `./install.sh --register-callback` from the extracted GLOBAL package as your desktop user. The deb includes the handler. Quit CN before signing in. Browser callbacks have been tested offline with synthetic data only. See [troubleshooting](docs/troubleshooting.md) for limitations.
 
 ## 功能
 

@@ -15,6 +15,12 @@ Wuwa Tappo Linux 由两半组成：**官方静态前端**和**重建的 Linux �
 
 WebKitGTK 使用本区应用数据目录，计数、快捷键、重置记录和日志也仅访问该目录。计数保留官方前端传入的环境和账号分桶。两区共用启动器锁和进程锁，只有当前实例能监听输入。重启由当前可执行文件继承进程锁。
 
+## GLOBAL 浏览器回调
+
+独立桌面项将单个 URL 直接传给 GLOBAL 二进制的 `--auth-callback`。接收进程先校验 scheme、主机、路径、编码、长度和查询参数。无实例时由子进程继承锁，子进程参数不含 URL。已有实例时只尝试本区 Unix 套接字，CN 不提供该入口。套接字位于锁文件同级的用户私有子目录，双方检查内核提供的用户身份和可执行文件的设备号、inode。
+
+原生层只在内存中暂存最多 8 个回调，读取时丢弃超过 15 分钟的记录。GLOBAL 内联插件仅向本地 `main` 授予 `deep-link:allow-get-current`。为避免全局监听器收到凭据，`deep-link://new-url` 只传空数组。主窗口在注册监听器前后及每次通知时取走待处理项。官方前端负责校验 state、有效期和已消费标记，执行角色查询和登录。重启不会重放启动参数或继承收件队列。
+
 ## 总览
 
 ```
@@ -143,7 +149,7 @@ Linux 上 GTK 可能通过 XSettings 应用 1.25/1.5 等分数缩放，而 Tauri
 
 ## 前端补丁流水线
 
-下图以 CN 为例。GLOBAL 从 `.work/global/frontend/` 准备到 `build/global/frontend/`，保留官方语言、SDK 和会话恢复逻辑。
+下图以 CN 为例。GLOBAL 从 `.work/global/frontend/` 准备到 `build/global/frontend/`，保留官方语言、SDK 和鉴权处理，补充传输失败重试。
 
 ```
 官方安装包
