@@ -8,10 +8,11 @@ use std::{
 };
 use tauri::AppHandle;
 use tauri_plugin_autostart::ManagerExt;
-use url::Url;
 
-const OFFICIAL_API_HOST: &str = "api-mc-wuwatappo.kurogames-global.com";
-const OFFICIAL_ASSET_HOST_SUFFIX: &str = ".kurogames-global.com";
+const API_HOST: &str = env!("WUWA_API_HOST");
+const ASSET_HOST: &str = env!("WUWA_ASSET_HOST");
+const REGION: &str = env!("WUWA_REGION_NAME");
+const RESOURCE_URL: &str = env!("WUWA_RESOURCE_URL");
 const DIAGNOSTIC_CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 const DIAGNOSTIC_RUN_HISTORY: usize = 8;
 
@@ -70,21 +71,35 @@ fn recent_diagnostic_runs() -> &'static Mutex<VecDeque<String>> {
     RUNS.get_or_init(|| Mutex::new(VecDeque::new()))
 }
 
-fn validate_diagnostic_url(raw: &str, api: bool) -> Result<String, String> {
-    let url =
-        Url::parse(raw.trim()).map_err(|_| "network diagnostic url is invalid".to_string())?;
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
-        return Err("network diagnostic url must be an https origin".into());
+// Only a bare origin, with optional default port and root slash, is valid.
+// Never use caller-supplied strings as DNS targets or resource URLs.
+fn validate_diagnostic_url(raw: &str, host: &str) -> Result<(), String> {
+    let authority = raw.strip_suffix('/').unwrap_or(raw);
+    if authority
+        .strip_prefix("https://")
+        .map(|s| s.strip_suffix(":443").unwrap_or(s))
+        != Some(host)
+    {
+        return Err("network diagnostic origin does not match this build".into());
     }
-    let host = url.host_str().ok_or("network diagnostic url has no host")?;
-    if api {
-        if host != OFFICIAL_API_HOST {
-            return Err("network diagnostic api host is not the official endpoint".into());
-        }
-    } else if host != OFFICIAL_API_HOST && !host.ends_with(OFFICIAL_ASSET_HOST_SUFFIX) {
-        return Err("network diagnostic assets host is not an official endpoint".into());
+    Ok(())
+}
+
+fn diagnostic_targets(
+    region: &str,
+    api: &str,
+    assets: Option<&str>,
+) -> Result<Option<&'static str>, String> {
+    if region != REGION {
+        return Err("network diagnostic region does not match this build".into());
     }
-    Ok(host.to_owned())
+    validate_diagnostic_url(api, API_HOST)?;
+    if let Some(raw) = assets {
+        validate_diagnostic_url(raw, ASSET_HOST)?;
+        Ok(Some(ASSET_HOST))
+    } else {
+        Ok(None)
+    }
 }
 
 async fn probe_diagnostic_host(host: &str) -> &'static str {
@@ -129,6 +144,31 @@ pub(crate) struct NetworkDiagnosticsResult {
     resource_source: Option<&'static str>,
 }
 
+async fn collect_diagnostics(
+    assets_host: Option<&'static str>,
+) -> (NetworkDiagnosticsResult, &'static str, Option<&'static str>) {
+    let api_status = probe_diagnostic_host(API_HOST).await;
+    let assets_status = match assets_host {
+        Some(host) => Some(probe_diagnostic_host(host).await),
+        None => None,
+    };
+    let status = if api_status != "complete" {
+        api_status
+    } else {
+        assets_status.unwrap_or("complete")
+    };
+    let mut result = NetworkDiagnosticsResult {
+        status,
+        resource_url: None,
+        resource_source: None,
+    };
+    if status == "complete" && assets_host.is_some() {
+        result.resource_url = Some(RESOURCE_URL.to_owned());
+        result.resource_source = Some("native_assets_probe");
+    }
+    (result, api_status, assets_status)
+}
+
 #[tauri::command]
 pub async fn run_network_diagnostics(
     app: AppHandle,
@@ -138,15 +178,8 @@ pub async fn run_network_diagnostics(
     pre_release: bool,
     run_id: String,
 ) -> Result<NetworkDiagnosticsResult, String> {
-    let api_host = validate_diagnostic_url(&api_base, true)?;
-    let assets_host = match assets_host.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Some(validate_diagnostic_url(raw, false)?),
-        _ => None,
-    };
-    let region = region.trim().to_owned();
-    if region.is_empty() {
-        return Err("network diagnostic region is required".into());
-    }
+    let assets_host = diagnostic_targets(&region, &api_base, assets_host.as_deref())?;
+    let api_host = API_HOST;
     let run_id = run_id.trim().to_owned();
     if run_id.is_empty() || run_id.len() > 128 {
         return Err("network diagnostic run id is invalid".into());
@@ -163,35 +196,15 @@ pub async fn run_network_diagnostics(
             });
         }
     }
-    let api_status = probe_diagnostic_host(&api_host).await;
-    let assets_status = match assets_host.as_deref() {
-        Some(host) => Some(probe_diagnostic_host(host).await),
-        None => None,
-    };
-    let status = if api_status != "complete" {
-        api_status
-    } else {
-        assets_status.unwrap_or("complete")
-    };
+    let (result, api_status, assets_status) = collect_diagnostics(assets_host).await;
+    let status = result.status;
     let _ = write_message(
         &app,
         "info",
         &format!(
-            "[NETWORK] diagnostics run={run_id} region={region} pre_release={pre_release} \
-             api={api_host}:{api_status} assets={assets_status:?}"
+            "[NETWORK] diagnostics region={region} pre_release={pre_release} api={api_host}:{api_status} assets={assets_status:?}"
         ),
     );
-    let mut result = NetworkDiagnosticsResult {
-        status,
-        resource_url: None,
-        resource_source: None,
-    };
-    if status == "complete" {
-        if let Some(host) = assets_host {
-            result.resource_url = Some(format!("https://{host}/app/json-host/latest_host.json"));
-            result.resource_source = Some("native_assets_probe");
-        }
-    }
     if let Ok(mut runs) = recent_diagnostic_runs().lock() {
         remember_diagnostic_run(&mut runs, &run_id, status);
     }
@@ -300,22 +313,73 @@ mod tests {
 
     #[test]
     fn diagnostics_accept_only_official_https_hosts() {
+        let (region, other, asset, foreign, pointer) = if cfg!(wuwa_global) {
+            (
+                "GLOBAL",
+                "CN",
+                "wutheringwaves-wuwatappo.kurogames-global.com",
+                "mc-wuwatappo.kurogames-global.com",
+                "latest-global_host.json",
+            )
+        } else {
+            (
+                "CN",
+                "GLOBAL",
+                "mc-wuwatappo.kurogames-global.com",
+                "wutheringwaves-wuwatappo.kurogames-global.com",
+                "latest_host.json",
+            )
+        };
+        let api = format!("https://api-{asset}");
+        let origin = format!("https://{asset}");
+        assert_eq!(RESOURCE_URL, format!("{origin}/app/json-host/{pointer}"));
+        assert_eq!(diagnostic_targets(region, &api, None).unwrap(), None);
         assert_eq!(
-            validate_diagnostic_url("https://api-mc-wuwatappo.kurogames-global.com", true).unwrap(),
-            "api-mc-wuwatappo.kurogames-global.com"
+            diagnostic_targets(region, &api, Some(&format!("{origin}/"))).unwrap(),
+            Some(asset)
         );
-        assert_eq!(
-            validate_diagnostic_url("https://mc-wuwatappo.kurogames-global.com", false).unwrap(),
-            "mc-wuwatappo.kurogames-global.com"
-        );
-        assert!(
-            validate_diagnostic_url("http://api-mc-wuwatappo.kurogames-global.com", true).is_err()
-        );
-        assert!(validate_diagnostic_url("https://example.com", true).is_err());
-        assert!(validate_diagnostic_url("https://example.com", false).is_err());
-        assert!(
-            validate_diagnostic_url("https://api-mc-wuwatappo.kurogames-global.com", false).is_ok()
-        );
+        assert!(diagnostic_targets(region, &format!("{api}:443/"), Some(&origin)).is_ok());
+        for invalid in ["", other, "global", "cn", " CN"] {
+            assert!(diagnostic_targets(invalid, &api, Some(&origin)).is_err());
+        }
+        assert!(diagnostic_targets(region, &format!("https://api-{foreign}"), None).is_err());
+        assert!(diagnostic_targets(region, &api, Some(&format!("https://{foreign}"))).is_err());
+        assert!(diagnostic_targets(region, &api, Some(&api)).is_err());
+        assert!(diagnostic_targets(region, &origin, None).is_err());
+        for host in [API_HOST, ASSET_HOST] {
+            for invalid in [
+                String::new(),
+                "https://example.com".into(),
+                format!("http://{host}"),
+                format!("https://{host}.example"),
+                format!("https://other.{host}"),
+                format!("https://user@{host}"),
+                format!("https://@{host}"),
+                format!("https://{host}:444"),
+                format!("https://{host}/x/.."),
+                format!("https://{host}?key=x"),
+                format!("https://{host}#"),
+            ] {
+                assert!(validate_diagnostic_url(&invalid, host).is_err());
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "contacts the selected official API and asset hosts on port 443"]
+    async fn live_regional_diagnostics() {
+        let assets = diagnostic_targets(
+            REGION,
+            &format!("https://{API_HOST}"),
+            Some(&format!("https://{ASSET_HOST}/")),
+        )
+        .unwrap();
+        let (result, api, resources) = collect_diagnostics(assets).await;
+        assert_eq!(api, "complete");
+        assert_eq!(resources, Some("complete"));
+        assert_eq!(result.status, "complete");
+        assert_eq!(result.resource_url.as_deref(), Some(RESOURCE_URL));
+        assert_eq!(result.resource_source, Some("native_assets_probe"));
     }
 
     #[test]

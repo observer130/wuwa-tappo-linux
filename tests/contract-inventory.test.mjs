@@ -174,11 +174,43 @@ test('AST inventory resolves short imports and dynamic destructuring without fol
     assert.notEqual(site.byteRange[0], site.charRange[0]);
     const globalApplication = application.replace("APP_REGION = 'CN'", "APP_REGION = 'GLOBAL'").replace("'cn-prod'", "'global-prod'");
     fs.writeFileSync(path.join(directory, 'app.js'), globalApplication);
-    const globalInventory = inventoryAssets(directory);
+    assert.throws(() => inventoryAssets(directory), /入口区域/);
+    const globalInventory = inventoryAssets(directory, 'global');
     assert.equal(globalInventory.runtimeConstants.clickCacheEnvironment, 'global-global-prod');
     assert.equal(globalInventory.commands.find(item => item.name === 'load_key_press_count').request.properties.environment.value, 'global-global-prod');
     assert.equal(inventory.commands.find(item => item.name === 'load_key_press_count').request.properties.environment.value, 'cn-cn-prod');
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('GLOBAL application, installer, deep-link and dialog scopes match the reviewed call sites', () => {
+  const global = JSON.parse(fs.readFileSync(new URL('./contracts-global.json', import.meta.url)));
+  const lock = JSON.parse(fs.readFileSync(new URL('../upstream-global.json', import.meta.url)));
+  assert.equal(global.sourceApplication.region, 'GLOBAL');
+  assert.equal(global.sourceApplication.version, lock.version);
+  assert.equal(global.sourceApplication.entryModule, 'index-0FdLwWnc.js');
+  assert.equal(global.sourceApplication.assetSha256, 'd75f6d8228e36db98a574f87acb36f4dad3fa3d593dfaef7ed1831935db42bfc');
+  assert.equal(global.runtimeConstants.clickCacheEnvironment, 'global-global-prod');
+  assert.equal(global.runtimeConstants.authCallbackScheme, 'wuwa-buddy');
+  const runtime = global.commands.filter(item => item.kind === 'application' && item.scopes.includes('application-runtime'));
+  assert.deepEqual(runtime.map(item => item.name), runtimeCommands.map(item => item.name));
+  assert.equal(runtime.filter(item => item.request?.properties.environment?.value === 'global-global-prod').length, 6);
+  assert.equal(global.commands.filter(item => item.kind === 'application' && item.scopes.includes('windows-installer')).length, 11);
+  assert.equal(global.commands.filter(item => item.kind === 'plugin').length, 120);
+  assert.equal(global.events.length, 71);
+  assert.equal(global.dynamicCalls.length, 19);
+  const command = name => global.commands.find(item => item.name === name);
+  for (const name of ['get_preferred_system_ui_languages', 'get_installed_app_locale',
+    'plugin:dialog|open', 'plugin:dialog|save', 'plugin:dialog|message']) {
+    assert.deepEqual(command(name).scopes, ['windows-installer']);
+  }
+  assert.deepEqual(command('plugin:deep-link|get_current').scopes, ['application-runtime']);
+  assert.deepEqual(global.events.find(item => item.name === 'deep-link://new-url').payload,
+    { type: 'array', items: { type: 'string' } });
+  for (const entry of [...global.commands, ...global.events]) for (const site of entry.callSites) {
+    assert.equal(site.charRange[1] - site.charRange[0], site.source.length);
+    assert.equal(site.byteRange[1] - site.byteRange[0], Buffer.byteLength(site.source));
+    assert.ok(site.context.includes(site.source));
   }
 });

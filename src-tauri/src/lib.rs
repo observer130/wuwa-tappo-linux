@@ -1,3 +1,5 @@
+#[cfg(wuwa_global)]
+mod auth_callback;
 mod geometry;
 mod input;
 mod interaction;
@@ -17,7 +19,7 @@ mod windows;
 
 use tauri::{
     ipc::{Invoke, InvokeBody},
-    Emitter, Listener, Manager,
+    Manager,
 };
 
 fn handle(invoke: Invoke) -> bool {
@@ -80,13 +82,26 @@ pub(crate) fn install_crypto_provider() {
 }
 
 pub fn run() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--build-info")) {
+        println!("{}", env!("WUWA_MARKER"));
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--auth-callback")) {
+        #[cfg(wuwa_global)]
+        if auth_callback::forward().is_ok() {
+            return;
+        }
+        eprintln!("Cannot deliver login callback. Check the GLOBAL installation and quit any CN instance.");
+        std::process::exit(1);
+    }
+    gtk::glib::set_prgname(Some(env!("WUWA_BINARY")));
     install_crypto_provider();
     // This lock covers direct binary launches and desktop entries that bypass
     // run.sh. Keep the guard alive until the event loop exits.
     let instance_lock = single_instance::SharedLock::new(match single_instance::acquire() {
         Ok(Some(lock)) => lock,
         Ok(None) => {
-            eprintln!("Wuwa Tappo is already running.");
+            eprintln!("Wuwa Tappo is already running. Quit the active CN or GLOBAL instance before switching regions.");
             return;
         }
         Err(error) => {
@@ -94,7 +109,16 @@ pub fn run() {
             return;
         }
     });
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(wuwa_global)]
+    let builder = match auth_callback::bind() {
+        Ok(listener) => builder.plugin(auth_callback::plugin(listener)),
+        Err(_) => {
+            eprintln!("Cannot secure GLOBAL login socket.");
+            return;
+        }
+    };
+    let app = builder
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .manage(windows::WindowState::default())
@@ -104,6 +128,11 @@ pub fn run() {
         .manage(socket::SocketState::default())
         .invoke_handler(handle)
         .setup(|app| {
+            if app.config().identifier != env!("WUWA_IDENTIFIER")
+                || app.package_info().name != env!("WUWA_TITLE")
+            {
+                return Err("Embedded Tauri identity mismatch".into());
+            }
             let handle = app.handle().clone();
             // Start the bounded background log writer before the first
             // startup diagnostic or reset message so nothing is lost to an
@@ -138,20 +167,8 @@ pub fn run() {
             app.manage(counters);
             menu::setup(&handle)?;
             windows::setup(&handle)?;
-            // The official frontend asks the host to flush click counts and to
-            // close its socket before quitting, then waits for the matching
-            // `done` events. The counters themselves live in the webview and
-            // are persisted by the frontend whenever a click report succeeds,
-            // so acknowledge the flush instead of letting the webview time out.
-            let persist = handle.clone();
-            handle.listen("cat-persist-clicks-before-exit", move |_| {
-                let _ = persist.emit("cat-persist-clicks-done", ());
-            });
-            let disconnect = handle.clone();
-            handle.listen("cat-disconnect-socket-before-exit", move |_| {
-                socket::shutdown(&disconnect);
-                let _ = disconnect.emit("cat-disconnect-socket-done", ());
-            });
+            // The main WebView emits both exit acknowledgements after its
+            // async handlers finish. Native cleanup runs after exit_app.
             if let Err(error) = input::start(handle.clone()) {
                 eprintln!("Global input unavailable: {error}");
             }

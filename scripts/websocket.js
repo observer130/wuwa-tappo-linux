@@ -1,8 +1,7 @@
-(() => {
+((host) => {
   'use strict';
   const BrowserWebSocket = window.WebSocket;
   if (!BrowserWebSocket || window.__WUWATAPPO_WEBSOCKET__) return;
-  const host = 'api-mc-wuwatappo.kurogames-global.com';
   const viewId = Math.random().toString(36).slice(2);
   let nextId = 0;
   const active = new Set();
@@ -52,9 +51,15 @@
 
     constructor(value, protocols) {
       super();
-      const url = new URL(String(value), location.href);
+      const raw = String(value);
+      const url = new URL(raw, location.href);
       if (!matches(url)) return protocols === undefined ? new BrowserWebSocket(value) : new BrowserWebSocket(value, protocols);
-      if (url.username || url.password || url.hash) throw new DOMException('Invalid WebSocket URL', 'SyntaxError');
+      // Reject aliases normalized by URL (empty userinfo, dot segments, fragments).
+      const endpoint = raw.split('?', 1)[0];
+      if ((endpoint !== `wss://${host}/socket.io/` && endpoint !== `wss://${host}:443/socket.io/`) ||
+          /[#\x00-\x20\x7f]/.test(raw)) {
+        throw new DOMException('Invalid WebSocket URL', 'SyntaxError');
+      }
       const selectedProtocols = protocolsList(protocols);
       this.#url = url.href;
       this.#id = `ws-${viewId}-${++nextId}`;
@@ -177,4 +182,4 @@
   window.addEventListener('pagehide', () => { for (const socket of active) socket.close(); });
   Object.defineProperty(window, '__WUWATAPPO_WEBSOCKET__', { value: true });
   window.WebSocket = NativeWebSocket;
-})();
+})

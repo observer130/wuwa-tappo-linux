@@ -1,235 +1,133 @@
-# 故障排查
+# Troubleshooting
 
-先看日志：
+Start with the [installation guide](../README.md). CN and GLOBAL have separate profiles and share one running instance. Exit the active copy from the tray before starting another. If both start at login, only the first one to acquire the lock can run.
 
-```bash
-tail -n 200 ~/.local/share/dev.w33d.wuwatappo.cn.linux/logs/app.log
-```
+## GLOBAL verification
 
-也可以在官方设置/关于页使用“打开日志目录”。
+The GLOBAL build has been tested with synthetic callbacks on an isolated Linux desktop, including cold start, delivery to a hidden window, duplicate and expired state, and restart. Public activity configuration, all nine dictionaries, network diagnostics and Engine.IO handshakes and reconnections have also been checked against the official services.
 
-日志由后台线程通过有界队列写入，突发大量消息时低优先级（trace/debug/info）条目可能被丢弃，warn/error 有独立预留并有丢弃计数；正常退出会 flush/drain 队列，进程被强制终止时队列末尾可能来不及落盘。
+**No GLOBAL account was available for end-to-end testing.** Real browser authorization and return, role selection, UID code delivery and sign-in, session renewal, logout and account recovery after an outage remain unverified. The same applies to account details, inventory, creating or joining rooms, rejoining a live room and server-side count synchronization. A successful transport test alone cannot establish those results.
 
-单条日志超过 128 KiB 时只记录 `[oversized log message omitted]`，不会保留可能含敏感信息的原文片段。
+### The browser does not return to GLOBAL
 
-## 重置或启动中断
-
-清除缓存后若未能自动重启，请退出并重新启动。恢复完成前，该环境暂停保存计数。若终端提示 `Could not recover local data`，请检查应用数据目录的权限、剩余空间和计数文件是否完整。修复后重新启动，程序会再次尝试恢复；不要直接删除计数文件，其中包含重置前的归档。
-
-若出现 `input_worker_initialization_timeout`，说明输入监听未在 3 秒内就绪。请检查 X11 会话和输入设备是否响应，再重新开启监听。该错误不代表缺少 input 组权限。
-
-## 主窗口空白或完全透明
-
-请优先通过 `run.sh` 启动。它会设置：
+From the extracted GLOBAL folder, as your desktop user, check the current handler.
 
 ```bash
-GDK_BACKEND=x11
-WEBKIT_FORCE_COMPOSITING_MODE=1
+xdg-mime query default x-scheme-handler/wuwa-buddy
 ```
 
-二进制启动时也会在未显式设置的情况下补齐这两个变量；若你手动覆盖了 `GDK_BACKEND` / `WEBKIT_FORCE_COMPOSITING_MODE`，请确认值正确。缺少 `WEBKIT_FORCE_COMPOSITING_MODE=1` 时，WebKitGTK 的透明合成层可能只显示空白。确认：
+The expected result is `wuwa-tappo-global-auth.desktop`.
+
+- **No result** — Install `xdg-utils` and `desktop-file-utils`, then run `./install.sh --register-callback` without sudo. This does not change input permissions. In a source checkout, use `./install.sh --region global --register-callback` after building the release.
+- **Another app owns the scheme** — Review your desktop's default applications. The installer will not silently change an existing selection. Only accept the browser prompt if it names the expected handler.
+- **The wrong copy opens** — The launcher checks that the user entry points to the current executable, even if the handler name matches. A user entry takes precedence over the deb's system entry. Run `./install.sh --unregister-callback` in the old directory before moving or switching installations. Register again at the new path. Full uninstall removes a matching user entry.
+- **The app is already running** — Exit CN or an older GLOBAL executable. The sender and receiver must be the same Linux user running the same executable. Check access to `/proc` and your private runtime directory. If GLOBAL is hidden, press F9 or open Settings from the tray.
+- **Sign-in expired or was cancelled** — Start a new attempt from the app and finish on the newest page within 15 minutes. The official frontend requires an access token and account identifier. A code alone cannot complete this flow.
+
+A desktop URL may appear briefly in the receiver's process arguments. Never paste a callback into a shell, bug report or chat. Do not share browser history or process listings containing arguments.
+
+### Language or missing glyphs
+
+GLOBAL offers English, Traditional Chinese, Japanese, Korean, French, German, Spanish, Portuguese and Thai. A saved choice overrides the language cookie, which takes priority over browser preferences. A Simplified-Chinese-only browser falls back to English. The selected language does not determine the server region.
+
+Check the system font fallback with `fc-match :lang=ja` or `fc-match :lang=th`. Install appropriate CJK or Thai fonts if missing and restart the app. The tray starts with English labels on GLOBAL and accepts translated labels from the frontend.
+
+## Logs
+
+Set `region` to `cn` or `global` in the following shell examples.
 
 ```bash
-GDK_BACKEND=x11 WEBKIT_FORCE_COMPOSITING_MODE=1 ./run.sh
+region=cn
+profile="${XDG_DATA_HOME:-$HOME/.local/share}/dev.w33d.wuwatappo.$region.linux"
+log="$profile/logs/app.log"
+tail -n 200 "$log"
 ```
 
-如果仍然空白，尝试关闭其他合成器特效或切换 X11 会话，并提供 `app.log` 与显卡/驱动信息。
+You can also open the log directory from Settings or About. Logs rotate to `app.log.1`. During bursts, lower-priority messages can be dropped. Messages larger than 128 KiB produce a placeholder. Normal shutdown drains the queue. Forced termination can lose its final entries.
 
-## 菜单、按钮和拖动都没反应
+## Input and shortcuts
 
-先按一次 `F7`。官方“游戏模式”会禁用与桌宠的交互，而且这个开关会持久化；日志中 `[SETTINGS] ... game_mode=true` 表示它正在生效。再按 `F7` 或重新打开设置关闭游戏模式即可恢复。
+### Keys, clicks or shortcuts do nothing
 
-如果 `F7` 没有反应，先确认快捷键没有被改掉（设置页可查看），再检查 `[INPUT] granted=true running=true` 与 `[HIT]` 日志。快捷键由原生层从 `evdev` 匹配，输入监听未启动时不会生效。
-
-## 键盘/点击计数不动
-
-桌宠需要读取 `/dev/input/event*`：
+Check both current session membership and device permissions.
 
 ```bash
-id -nG "$USER"            # 应包含 input
-ls -l /dev/input/event*   # 通常 root:input，权限 660
+id -nG
+id -nG "$USER"
+ls -l /dev/input/event*
+grep '\[INPUT\]' "$log" | tail
 ```
 
-修复：
+A typical device belongs to `root:input` with mode 660. Membership grants access to input from other applications. If you accept this, run `./install.sh` or `sudo usermod -aG input "$USER"`, then sign out and back in. When only the second `id` command lists `input`, your current shell still needs the new membership. Try `./run.sh` or `newgrp input`.
+
+Check for `granted=true running=true`. If permission exists but monitoring is stopped, retry in Settings or restart. `input_worker_initialization_timeout` means initialization exceeded three seconds. Check X11 and device responsiveness. For missing libraries, run `ldd bin/wuwatappo-linux | grep webkit`, substituting `bin/wuwatappo-global-linux` for GLOBAL.
+
+If only pet interaction is disabled, check `game_mode=true` and try F7. Game mode persists across launches. Check any customized shortcuts in Settings. F7, F8 and F9 require the global input worker.
+
+### Controller buttons do not count
+
+Check `ls -l /dev/input/by-id/ | grep -iE 'joystick|gamepad'` and the same group permissions. Steam Input can translate the controller into keyboard or mouse events. Try native controller mode. After reconnecting a Bluetooth controller, allow two seconds for device discovery.
+
+## Windows and pointer behavior
+
+### Blank or transparent window
+
+Run `GDK_BACKEND=x11 WEBKIT_FORCE_COMPOSITING_MODE=1 ./run.sh`. A direct launch supplies these defaults only when unset. Check for compositor effects and try an X11 session. Native Wayland is unsupported. Enable XWayland in GNOME or KDE.
+
+### Buttons miss under fractional scaling
 
 ```bash
-sudo usermod -aG input "$USER"
-# 当前会话立即生效：
-newgrp input
-./run.sh
+grep -E '\[(WEBVIEW|HIT|SHAPE|MOUSE)\]' "$log" | tail -40
 ```
 
-手柄按键也依赖同一权限。若使用 Flatpak/Snap 或容器运行，`input` 组与 `/dev/input` 可能不可见，请改用发行版原生包。
+Check the WebKit device pixel ratio against your display scale, then look for nonempty CSS hit regions and XShape rectangles. A persistent `rects=0` can indicate game mode or an empty frontend region. `force_ignore=true (regions kept)` preserves interaction after dragging. In a debug build, `target=true` indicates a forwarded event. `aux=true` suppresses delivery to the pet when the pointer is over another app window. Release builds normally omit per-event mouse coordinates.
 
-## 手柄按键不计入点击
+With mixed display scales, move the pet to the target display and reopen the panel. The Linux host does not broadcast Windows display-change events on hotplug. Existing panels can require reopening after resolution or layout changes. Drag a clipped window by its title bar. The current-monitor synchronization command makes the main window visible across workspaces without moving it to a new monitor.
 
-官方前端会把 `gamepad-button-press` 计入点击。Linux 后端直接从 `/dev/input/event*` 读取手柄按键与方向键，同样需要 `input` 组权限；确认：
+### Hover, dragging and click-through
+
+XWayland can freeze pointer coordinates outside the pet's input shape. The host suppresses stale motion and keeps counting outside clicks. On KWin a stationary pointer can require movement before hover returns. After dragging, the pet's input shape can consume clicks over another window, including fullscreen content. Use game mode to suspend normal pet interaction.
+
+When only the reward button accepts input in game mode, hovering over the pet cannot reveal the chest timer. Disable game mode for hover timers. If the drag cursor stays an arrow, check the Disable Dragging setting and cursor theme. The host tries `grab`, `closed-hand` and `hand2`. For custom builds, check the pet cursor stylesheet patch.
+
+## Sign-in and online features
+
+CN offers recent accounts and phone numbers only after a successful SDK login. The suggestions depend on the official form anchors `anchor-account` and `anchor-phone`. If these change, the form remains usable without suggestions. GLOBAL does not inject this history.
+
+Some panels wait for sign-in. If sign-in succeeds but subsequent requests lose the session, check that the build includes the WebKit cookie storage patch. Startup retries network failures up to three total attempts, with one- and two-second delays. Authentication errors such as `10002` or `10003` can require a fresh login. A login on another device can invalidate the old session.
+
+## Network diagnostics
+
+| Region | API and Socket.IO host | Asset host | Pointer under `/app/json-host/` |
+| --- | --- | --- | --- |
+| CN | `api-mc-wuwatappo.kurogames-global.com` | `mc-wuwatappo.kurogames-global.com` | `latest_host.json` |
+| GLOBAL | `api-wutheringwaves-wuwatappo.kurogames-global.com` | `wutheringwaves-wuwatappo.kurogames-global.com` | `latest-global_host.json` |
+
+A native `complete` result means the requested TCP port 443 probes succeeded. Check WebView HTTP results separately. WebSocket access requires WSS, port 443, the exact regional API host and `/socket.io/`. Only local main, panel and login windows may use the bridge. For handshake errors check system time, certificates, DNS and proxy interception. Do not disable certificate checks or point the app at the other region.
+
+Linux relies on frontend health checks and browser online/offline events. There is no Windows-style native network status event. The activity request times out after three seconds. Retry delays progress through 2, 4, 8, 15 and 30 seconds. Check `[NETWORK]` entries if the offline banner persists.
+
+## Running instance and tray
 
 ```bash
-ls -l /dev/input/by-id/ | grep -i -E 'joystick|gamepad'
-id -nG "$USER"            # 应包含 input
-```
-
-若手柄被 Steam Input 映射成键盘/鼠标，系统可能不再暴露原始手柄事件；关闭 Steam Input 或改用原生模式后再试。蓝牙手柄重新连接后，后端最多 2 秒内会自动重新扫描设备。
-
-## 提示“无法读取键鼠监听状态”/“监听尚未启动”
-
-- 确认 `webkit2gtk-4.1` 运行库存在：`ldd bin/wuwatappo-linux | grep webkit`。
-- 确认没有其他实例占用锁：`run.sh` 使用 `$XDG_RUNTIME_DIR/wuwa-tappo-linux.lock`，二进制自身使用同目录下的 `wuwa-tappo-linux.instance.lock`；没有 `XDG_RUNTIME_DIR` 时文件名会带上当前 uid（`/tmp/wuwa-tappo-linux-<uid>*.lock`）。
-- 查看日志中 `[INPUT]` 行的 `granted` / `running` / `error`。
-
-## 分数缩放下列表/按钮点不中或窗口偏移
-
-先看日志：
-
-```bash
-grep '\[WEBVIEW\]' ~/.local/share/dev.w33d.wuwatappo.cn.linux/logs/app.log | tail
-```
-
-应显示 `devicePixelRatio=1.25/1.5/2.0`，且随后有：
-
-```bash
-grep '\[HIT\]' ~/.local/share/dev.w33d.wuwatappo.cn.linux/logs/app.log | tail
-```
-
-`[HIT] regions=N` 表示官方前端已上报命中区域；`[HIT] first non-empty regions: ...` 会给出 CSS 像素矩形。若 `devicePixelRatio` 与实际不符，或命中区域一直为 0，请附上这些日志提交 Issue。
-
-如果只有某个显示器混合缩放时偏移，尝试把主窗口切到该显示器后重新打开面板；跨显示器不同缩放仍是已知限制。
-
-点击桌宠时还可以检查原生鼠标事件：
-
-```bash
-grep '\[MOUSE\]' ~/.local/share/dev.w33d.wuwatappo.cn.linux/logs/app.log | tail -20
-```
-
-`[MOUSE]` 逐次坐标日志在 release 构建中默认关闭，避免在输入热点路径上格式化日志；发布包中看不到这一类行是预期行为。排查点击命中时请使用 debug 构建，或以同一构建流程开启 debug 日志后再复现。
-
-- `target=true`：事件会送到官方前端。
-- `aux=true` / `target=false`：光标被判定在关于/面板等辅助窗口上，主窗口不应处理这次点击。若位置明显不对，请附上该行日志。
-
-主窗口的鼠标穿透由 XShape 输入区域实现。日志中的 `[SHAPE] mode=regions rects=N` 表示输入区域已更新；如果该行为 `rects=0` 且没有更新，桌宠区域不会接收点击。`[SHAPE] force_ignore=true (regions kept)` 表示官方前端的临时整窗穿透记账（启动、拖拽结束）；它不清空输入区域，`rects=0` 只会来自游戏模式或前端上报的空区域。
-
-## Wayland 下悬停与点击行为
-
-Wayland 只把指针事件交给有输入区域的 XWayland 窗口，指针离开桌宠的输入区域后，X11 全局坐标会冻结在离开位置。移植版因此用主窗口的 GDK enter/leave 通知维护 `pointer_inside`：离开区域时原生层发送一次 `mouse-leave` 事件，冻结采样不再驱动悬停，官方自动隐藏计时可正常下陷；指针停在原地而命中区域重新盖回时（拖拽结束、宠物自行移动），日志会出现 `[POINTER] re-entered hit region without motion` 并恢复悬停。该自动恢复还需要「采样曾被当时的命中区域判为不覆盖」的见证；见证按 evdev 运动纪元打标，物理移动会作废旧见证，因此过渡区域在 leave 通知到达前完成也能计入。前提是物理离开后命中区域在无运动期间保持不动，若前端恰好在此时调整区域，可能误恢复一次悬停。区域外点击仍计入计数，但伴随的 `mouse-move` 是窗外哨兵坐标（CSS 约 -100000），官方前端缓存的指针位置会被钉到窗外，因此不会命中桌宠、宝箱或触发拖动；`mouse-leave` 只由离开区域的 crossing 通知发送。
-
-拖拽结束后窗口保持可交互：官方前端的 force ignore 状态在原生层只记账、不清空输入区域。此时指针静止点击宠物区域会被本应用消费而不是落透到桌面，与 Windows 有别，但官方前端对两种来源的响应一致；全屏游戏/视频等窗口与桌宠重叠时，该区域同样由本应用窗口消费，这是保留输入区域换取交互可恢复的代价。
-
-桌宠光标由前端命令与样式表共同提供：`set_native_input_cursor` 的 kind 由原生层递归设置到整棵窗口树（含 WebKit 子窗口），同时镜像进样式表属性 `--wuwa-pet-cursor`，`.pet-dock` 子树按该属性解析光标，两个写入者因此同值、移动时不会闪烁。拖拽启用时桌宠上是手形，勾选「禁用移动」后是普通箭头（与官方前端判定一致），宝箱按钮上是手形结点。若桌宠上始终是箭头而非手形，多为当前光标主题缺少 `grab`（原生会按 `closed-hand`、`hand2` 别名回退），或前端资源未经过本轮样式补丁（重新 `npm run prepare:frontend` 构建）；若移动时光标仍来回切换，请附带 app.log 与桌面环境信息反馈。
-
-chest-only 模式（游戏模式中宝箱就绪）把主窗口输入区域收窄到宝箱按钮时，悬停不会触发宝箱倒计时（Windows 原生可以），这是平台的已知降级。需要悬停显示计时请关闭游戏模式；chest-only 模式下桌宠本体不在输入区域内，把指针移回桌宠上不会恢复悬停。
-
-## Wayland 下无法点击、焦点异常或位置偏移
-
-支持路径是 **X11 / XWayland**。请：
-
-1. 确认 `run.sh` 设置了 `GDK_BACKEND=x11`。
-2. 在 GNOME/KDE 的 Wayland 会话中允许 XWayland。
-3. 若面板窗口被显示器边缘裁切，可拖动标题栏；这属于窗口定位限制。
-
-纯 Wayland 原生后端尚未实现，欢迎提交适配 PR。
-
-## 拔插显示器或改分辨率后窗口位置不对
-
-官方 Windows 版由原生层监听显示变化并向面板窗口广播 `cat-display-switched`，前端收到后重新排布。Linux 移植没有等价的显示变化监听，因此：
-
-- 拔插显示器、切换分辨率或合并/拆分显示器后，已经打开的 面板/登录/关于/更新 窗口不会自动重新居中或重排；关闭后重新打开即可（打开时会按主窗所在显示器居中）。
-- 官方 `sync_main_window_to_current_monitor` 在移植版里只把主窗设为「所有工作区可见」，不会把窗口搬到另一台显示器，主窗停留在原位置。需要换屏幕时直接把桌宠拖过去（拖动移动的就是原生窗口）。
-
-## 登录框没有最近账号下拉
-
-历史下拉是移植层补充能力，依赖官方登录表单的固定锚点（账号框 `anchor-account`、手机号框 `anchor-phone`）和 SDK 的 `onLoginSuccessful` 事件；官方前端升级后若输入框 id 或渲染时机变化，脚本会静默降级为没有下拉，登录本身不受影响。排查顺序：
-
-1. 确认 `npm run prepare:frontend` 由当前源码产出，且构建日志中没有 `prepare-frontend` 失败。
-2. 用调试构建打开登录窗口，确认表单渲染后仍存在 `anchor-account` 与 `anchor-phone` 两个 id。
-3. 历史保存在应用数据目录 `localstorage/` 的同源 LocalStorage 键 `wuwatappo-login-accounts` / `wuwatappo-login-phones`；删除这两个键可以清空下拉内容。
-4. 只有 SDK 确认成功的登录才会写入，被拒绝的尝试不会出现在下拉里。
-
-## 面板/登录/联机一直加载
-
-这些功能依赖官方服务与登录态：
-
-- 未登录时部分面板会保持加载态，先完成国服账号登录。
-- 登录态依赖 `patchCookieStorage`。如果登录成功但后续请求返回 `10002`，确认构建来自当前源码且 `prepare:frontend` 成功；WebKitGTK 不向 `tauri://` 来源暴露 JavaScript Cookie，缺少该补丁会丢掉 `infoToken`。
-- 冷启动时 `user/me` 的 `network_error` 最多尝试 3 次（重试间隔 1s、2s），不会因网络尚未就绪直接显示未登录。如果日志仍出现 `[AUTH] event=boot logged_in=false`，先看同一时段是否有 `code=10003`：这表示服务端已判定 token 失效（常见于在其他设备登录后旧 token 被顶掉），需要重新登录，客户端无法恢复。
-- 账号服务是单会话策略：同一账号在新设备登录会生成新 token，旧 token 在下一次请求时返回 `10003`。多设备同时在线不是 Linux 移植层的设置，客户端无法绕过。
-- 登录态保存在应用数据目录的 `localstorage/` 中，可用“彻底重置”重新登录；不要把该目录或 token 发给他人。
-- 检查系统时间是否准确，TLS 与签名校验对时间敏感。
-- 官方维护期间会显示维护提示；此时“退出”会关闭整个应用。
-- 联机需要能访问 `api-mc-wuwatappo.kurogames-global.com`；代理只允许该官方端点。
-
-## 联机时报 WebSocket 错误
-
-原生代理只接受：
-
-```
-wss://api-mc-wuwatappo.kurogames-global.com/socket.io/
-```
-
-并校验调用窗口为 `main` / `panel` / `login`。公司代理、透明代理或 DNS 劫持可能改变证书/主机名，导致握手失败。查看日志中的 `WebSocket handshake rejected` 或 `TLS` 信息。
-
-## 断网/恢复后离线提示更新不及时
-
-官方前端把两路输入合成为网络状态：Windows 原生在系统网络变化时发出的 `cat-native-network-status-changed`，以及前端自己的健康检查。Linux 移植不做系统级网络监听，也不发这个原生事件（Windows 专属能力，已显式降级），网络状态完全由前端判定：它请求官方 API 的 `/api/common/activity-config`（3 秒超时，失败后按 2s、4s、8s、15s、30s 重试），并监听浏览器的 `online` / `offline` 事件。
-
-因此拔网线、切换 Wi-Fi 或恢复网络后，离线横幅与重试节奏最多要等到下一次健康检查或浏览器事件才更新，不会有原生通道的即时通知。重连逻辑本身不受影响；如果长时间停在离线状态，先看日志里的 `NETWORK` 健康检查结果。
-
-## 启动时提示已在运行
-
-如果系统托盘可用，主窗口或任务栏的关闭操作会隐藏到托盘，退出请使用托盘菜单的“退出”。如果托盘不可用，关闭窗口会直接退出应用。如果你用 `F9` 隐藏了桌宠，进程会继续运行，再按一次 `F9` 即可恢复；窗口被隐藏到托盘时，`F9` 也会恢复窗口。也可以手动退出：
-
-```bash
-pkill -x wuwatappo-linux
-```
-
-如果进程确实已经不存在，仍提示占用，再清理锁：
-
-```bash
-pgrep -ax wuwatappo-linux
-RUNTIME="${XDG_RUNTIME_DIR:-/tmp}"
-SUFFIX=""
-[[ -n "${XDG_RUNTIME_DIR:-}" ]] || SUFFIX="-$(id -u)"
-fuser -v "$RUNTIME/wuwa-tappo-linux$SUFFIX.lock"
-fuser -v "$RUNTIME/wuwa-tappo-linux$SUFFIX.instance.lock"
-rm -f "$RUNTIME/wuwa-tappo-linux$SUFFIX.lock" \
-      "$RUNTIME/wuwa-tappo-linux$SUFFIX.instance.lock"
-```
-
-不要在实例仍在运行时删除锁文件，否则可能启动第二个实例。`run.sh` 持有启动器锁；二进制自身还会持有进程级实例锁，因此直接运行 `bin/wuwatappo-linux` 也会被拦截。两把锁都由内核在进程退出时释放，锁 fd 不会继承给 WebKit 子进程。
-
-## 托盘图标不显示
-
-托盘依赖 `libayatana-appindicator3`（或 `libappindicator3`）。确认：
-
-```bash
+runtime="${XDG_RUNTIME_DIR:-/tmp}"
+suffix=""
+[[ -n "${XDG_RUNTIME_DIR:-}" ]] || suffix="-$(id -u)"
+fuser -v "$runtime/wuwa-tappo-linux$suffix.lock"
+fuser -v "$runtime/wuwa-tappo-linux$suffix.instance.lock"
 ldconfig -p | grep -E 'ayatana-appindicator|libappindicator3'
 ```
 
-若缺失，安装 `libayatana-appindicator3-1`（Debian/Ubuntu）或 `libappindicator-gtk3`（Arch/Fedora）后重启应用。GNOME 需要 AppIndicator/KStatusNotifierItem 扩展；KDE、XFCE、Cinnamon 等通常自带支持。托盘不可用时应用会自动禁用“关闭到托盘”，关闭主窗口会直接退出。
+Never remove a lock file while an instance is running. The kernel releases the locks on exit. Check [runtime libraries](building.md#runtime-dependencies) and enable an AppIndicator or StatusNotifierItem extension on GNOME. Left-clicking the icon may do nothing. Use the tray menu or F9 to restore the pet. Without a working tray, closing the main window requests exit.
 
-Linux 托盘后端（libappindicator）不向应用上报图标点击事件，因此左键点击托盘图标不会唤回主窗口，只有右键菜单生效：菜单里的背包/图鉴/合成/联机/设置项会在弹出对应面板前先显示主窗口。隐藏到托盘后也可以按 F9 唤回。
+## Upgrades and resets
 
-## 预编译包报 `GLIBC_2.39 not found`
+The Linux distribution uses tarballs. The Windows NSIS updater and uninstaller are unavailable. `check_app_update` returns null and maintenance notices can still appear. Quit, extract the matching new package into a clean directory and refresh your menu entries. If the loader reports `GLIBC_2.39 not found`, use a newer distribution or [build locally](building.md).
 
-发布包在 Ubuntu 24.04 构建。Ubuntu 22.04、Debian 12 等旧系统请从源码构建（见 [building.md](building.md)），或使用更新的发行版。
+A reset through Settings clears cached WebKit data and shortcuts on restart. Interrupted resets resume on launch and pause counter writes until recovery finishes. If recovery fails, check free space, directory ownership and the counter file. It contains the pre-reset archive.
 
-## 应用内更新提示从不出现
+For a fresh profile, quit first and confirm the `profile` path from [Logs](#logs). Back up that one directory by moving it to a new private location. Restarting creates a new profile. The backup contains sign-in data and counters. Keep it private. Uninstalling a menu entry leaves the profile intact.
 
-官方安装版靠 NSIS 安装器完成更新与卸载（`get_installer_launch_mode`、`inspect_install_directory`、`is_installed_app_running`、`get_silent_nsis_status`、`start_silent_nsis_install`、`get_silent_nsis_uninstall_status`、`start_silent_nsis_uninstall`、`launch_installed_app`、`exit_installed_app` 等命令）。Linux 包由 `npm run package` 产生，没有 NSIS 等价步骤，这些命令也没有原生实现；`check_app_update` 固定返回 `null`，前端因此不会提示更新，更新窗口只在维护公告时出现。
+## Report a problem
 
-升级方式是下载新版 tar.gz 覆盖安装（见 [README](../README.md) 的安装步骤），本地配置与点击计数保存在应用数据目录，覆盖不会丢失。
-
-## 彻底重置
-
-```bash
-pkill -f wuwatappo-linux || true
-rm -rf ~/.local/share/dev.w33d.wuwatappo.cn.linux
-```
-
-这会删除登录态、点击计数和日志。桌面菜单项可用 `./install.sh --uninstall` 移除。设置页的“清除全部本地缓存”也会在重启后清理 WebKit 数据；若清理被中断，下次启动会继续完成。
-
-## 提交 Issue 时请附上
-
-- 发行版与版本、`echo $XDG_SESSION_TYPE`、桌面环境、X11/XWayland。
-- `app.log` 中相关片段（**先确认没有账号、Cookie、token 等敏感信息**）。
-- 复现步骤与是否使用发布包/自编译。
+[Open an issue](https://github.com/observer130/wuwa-tappo-linux/issues) with the region, Linux release, distribution, desktop, `echo "$XDG_SESSION_TYPE"`, display scales, build source and reproduction steps. Include only short, reviewed log excerpts. Remove tokens, account IDs, callback URLs, cookies and private paths. Never attach your profile or an installer.

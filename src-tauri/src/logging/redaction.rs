@@ -182,9 +182,12 @@ fn scan_authorization_header_value(bytes: &[u8], start: usize) -> usize {
 
 pub(super) fn redact(message: &str) -> String {
     let lower = message.to_ascii_lowercase();
+    if lower.contains("wuwa-buddy:") || lower.contains("overseas-oauth-") {
+        return "[login details omitted]".into();
+    }
     let bytes = message.as_bytes();
     let mut ranges = Vec::new();
-    for scheme in ["https://", "http://", "wss://", "ws://", "wuwa-buddy://"] {
+    for scheme in ["https://", "http://", "wss://", "ws://"] {
         let mut from = 0;
         while let Some(offset) = lower[from..].find(scheme) {
             let start = from + offset;
@@ -256,6 +259,13 @@ pub(super) fn redact(message: &str) -> String {
         }
     }
     for key in [
+        "state",
+        "code",
+        "cuid",
+        "puid",
+        "userid",
+        "user_id",
+        "uid",
         "access_token",
         "accesstoken",
         "refresh_token",

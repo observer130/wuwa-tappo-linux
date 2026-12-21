@@ -322,3 +322,39 @@ test('contract verification CLI exits non-zero and groups drift categories', t =
   assert.match(result.stderr, /\[schema\]/);
   assert.match(result.stderr, /commands\.load_key_press_count\.request\.properties\.environment\.type/);
 });
+
+test('GLOBAL reads its own version and rejects wrong environments, stale resources and absent snapshots', t => {
+  const { root, assetDirectory, snapshotPath } = createAssetsDirectory(t);
+  const app = path.join(assetDirectory, 'app.js');
+  const global = FIXTURE_FILES['app.js'].replace("'CN'", "'GLOBAL'").replace("'cn-prod'", "'global-prod'");
+  fs.writeFileSync(app, global);
+  const workspace = { assetDirectory, snapshotPath, region: 'global' };
+  assert.throws(() => verifyContract(workspace), /未找到契约快照/);
+  const inventory = inventoryAssets(assetDirectory, 'global');
+  writeSnapshot(snapshotPath, inventory);
+  assert.equal(verifyContract(workspace).ok, true);
+  const lock = JSON.parse(fs.readFileSync(new URL('../upstream-global.json', import.meta.url)));
+  lock.installer.url = lock.installer.url.replace(lock.version, '8.7.6');
+  lock.version = '8.7.6';
+  fs.writeFileSync(path.join(root, 'upstream-global.json'), JSON.stringify(lock));
+  assert.equal(inventoryAssets(assetDirectory, 'global', root).sourceApplication.version, '8.7.6');
+  fs.writeFileSync(path.join(assetDirectory, 'theme.css'), 'body{}');
+  assert.equal(verifyContract(workspace).differences[0].path, 'sourceApplication.assetSha256');
+  fs.writeFileSync(app, global.replace('global-prod', 'cn-prod'));
+  assert.throws(() => verifyContract(workspace), /计数环境/);
+  fs.writeFileSync(app, FIXTURE_FILES['app.js']);
+  assert.throws(() => verifyContract(workspace), /入口区域/);
+});
+
+test('installer reachability follows lazy imports and re-exports but excludes shared dependencies', t => {
+  const { assetDirectory } = createAssetsDirectory(t);
+  const write = (file, text) => fs.writeFileSync(path.join(assetDirectory, file), text);
+  write('installer.js', "export * from './reexport.js';");
+  write('reexport.js', "import('./helper.js');");
+  write('helper.js', FIXTURE_FILES['installer.js'] + "import './shared.js';");
+  write('shared.js', FIXTURE_FILES['installer.js'].replace('start_silent_nsis_install', 'shared_command'));
+  write('app.js', FIXTURE_FILES['app.js'] + "import './shared.js';");
+  const commands = inventoryAssets(assetDirectory).commands;
+  assert.deepEqual(commands.find(item => item.name === 'start_silent_nsis_install').scopes, ['windows-installer']);
+  assert.deepEqual(commands.find(item => item.name === 'shared_command').scopes, ['application-runtime']);
+});

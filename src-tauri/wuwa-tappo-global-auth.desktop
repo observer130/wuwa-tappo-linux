@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Wuwa Tappo GLOBAL Login
+Exec=/usr/bin/wuwatappo-global-linux --auth-callback %u
+MimeType=x-scheme-handler/wuwa-buddy;
+Terminal=false
+NoDisplay=true

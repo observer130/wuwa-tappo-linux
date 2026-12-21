@@ -1,8 +1,8 @@
 use crate::{input, single_instance, socket, windows};
 use std::process::Command;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, Once};
 use std::time::Duration;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// Tauri's graceful exit tears WebKitGTK down from the event loop, which can
 /// deadlock on this stack. Hide the UI, then let a separate thread run the
@@ -76,12 +76,14 @@ fn abort_restart(phase: &mut Phase) {
 /// down the runtime; later requests are ignored until this process ends.
 pub struct Lifecycle {
     phase: Mutex<Phase>,
+    close_without_tray: Once,
 }
 
 impl Default for Lifecycle {
     fn default() -> Self {
         Self {
             phase: Mutex::new(Phase::Running),
+            close_without_tray: Once::new(),
         }
     }
 }
@@ -92,6 +94,23 @@ impl Lifecycle {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+}
+
+/// Reuse the official quit handler and its 3s persist + 2s disconnect
+/// deadlines. A close during bootstrap may have no listener yet, so also
+/// bound the lifetime of a process that cannot be recovered from a tray.
+pub(crate) fn close_without_tray(app: &AppHandle) {
+    app.state::<Lifecycle>().close_without_tray.call_once(|| {
+        if app.emit("tray-quit", ()).is_err() {
+            request_exit(app);
+            return;
+        }
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            request_exit(&handle);
+        });
+    });
 }
 
 /// End the process through the common cleanup path.
@@ -133,7 +152,12 @@ pub(crate) fn request_restart(app: &AppHandle) -> Result<(), String> {
         }
     };
     let mut command = Command::new(executable);
-    command.args(std::env::args_os().skip(1));
+    command.env_remove("GIO_LAUNCHED_DESKTOP_FILE_PID");
+    // Never replay a desktop URL or an arbitrary launcher argument.
+    #[cfg(debug_assertions)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--self-test")) {
+        command.arg("--self-test");
+    }
     // The parent keeps its descriptor until normal shutdown. A failed exec
     // therefore needs no lock rollback, even when another launcher races us.
     match app

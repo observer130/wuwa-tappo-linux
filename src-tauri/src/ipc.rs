@@ -404,12 +404,18 @@ mod tests {
         ),
     ];
 
-    fn official_runtime_commands() -> BTreeSet<String> {
-        let contract: Value =
-            serde_json::from_str(CONTRACTS).expect("tests/contracts.json is valid JSON");
+    fn official_runtime_commands(snapshot: &str, lock: &str, region: &str) -> BTreeSet<String> {
+        let contract: Value = serde_json::from_str(snapshot).expect("valid contract snapshot");
+        let upstream: Value = serde_json::from_str(lock).expect("valid upstream lock");
+        assert_eq!(upstream["region"], region);
+        assert_eq!(contract["sourceApplication"]["region"], region);
+        assert_eq!(
+            contract["sourceApplication"]["version"],
+            upstream["version"]
+        );
         let commands = contract["commands"]
             .as_array()
-            .expect("tests/contracts.json has a commands array");
+            .expect("contract has a commands array");
         commands
             .iter()
             .filter(|command| {
@@ -431,7 +437,14 @@ mod tests {
 
     #[test]
     fn registry_matches_official_runtime_contract() {
-        let official = official_runtime_commands();
+        let official =
+            official_runtime_commands(CONTRACTS, include_str!("../../upstream-cn.json"), "CN");
+        let global = official_runtime_commands(
+            include_str!("../../tests/contracts-global.json"),
+            include_str!("../../upstream-global.json"),
+            "GLOBAL",
+        );
+        assert_eq!(official, global, "regional runtime command sets diverged");
         assert_eq!(
             official.len(),
             58,

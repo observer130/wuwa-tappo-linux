@@ -460,3 +460,91 @@ test('sync with a locked local installer restores the old frontend when the repo
     assert.deepEqual(await temporaryEntries(project), []);
   } finally { await rm(project, { recursive: true, force: true }); }
 });
+
+const globalOrigin = 'https://wutheringwaves-wuwatappo.kurogames-global.com';
+const globalConfig = 'https://api-wutheringwaves-wuwatappo.kurogames-global.com/api/common/activity-config';
+const globalPointer = globalOrigin + '/app/json-host/latest-global_host.json';
+const globalManifestUrl = globalOrigin + '/app/version-json/latest-global.json?t=123';
+
+function globalRelease(version) {
+  const installer = { url: `${globalOrigin}/app/release/WuwaTappo-global_${version}_x64-setup.exe`, signature };
+  return { version, platforms: { 'windows-x86_64': installer } };
+}
+
+test('GLOBAL discovery pins the full chain and rejects foreign sources before requesting them', async () => {
+  const release = globalRelease('2.1.0');
+  const config = { code: 0, data: { assets_host: globalOrigin } };
+  const pointer = { url: globalManifestUrl };
+  const discover = (...responses) => discoverUpstream(async (input, options) => {
+    assert.equal(options.redirect, 'error');
+    assert.ok(responses.length, 'unexpected additional request');
+    return jsonResponse(responses.shift());
+  }, 'global');
+  const latest = await discover(config, pointer, release);
+  assert.equal(latest.region, 'GLOBAL');
+  assert.equal(latest.version, '2.1.0');
+  await assert.rejects(discover({ code: 0, data: { assets_host: assetsOrigin } }), /资源根/);
+  await assert.rejects(discover(config, { url: manifestUrl }), /官方/);
+  await assert.rejects(discover(config, { url: globalManifestUrl.replace('latest-global', 'latest') }), /清单路径/);
+  await assert.rejects(discover(config, pointer, manifest), /官方/);
+  const wrongName = globalRelease('2.1.0');
+  wrongName.platforms['windows-x86_64'].url = latest.installer.url.replace('-global_', '-cn_');
+  await assert.rejects(discover(config, pointer, wrongName), /国际服/);
+  await assert.rejects(discoverUpstream(async () => ({ ok: true, redirected: true }), 'global'), /重定向/);
+  for (const args of [['--region'], ['--region', 'GLOBAL'], ['--region', '../cn'], ['--region', 'cn', '--region', 'global']]) {
+    assert.throws(() => parseOptions(args));
+  }
+  assert.deepEqual(parseOptions(['--check', '--region', 'global']), { check: true, region: 'global' });
+});
+
+test('GLOBAL rejects wrong bytes and rolls back failed updates independently of CN', async t => {
+  const project = await makeProject();
+  t.after(() => rm(project, { recursive: true, force: true }));
+  const cn = await readProjectState(project);
+  const globalLock = parseManifest(globalRelease('2.0.0'), globalManifestUrl, 'global');
+  Object.assign(globalLock.installer, { size: bytes.length, sha256: lock().installer.sha256 });
+  const lockPath = path.join(project, 'upstream-global.json');
+  const work = path.join(project, '.work/global');
+  const index = path.join(work, 'frontend/index.html');
+  const report = path.join(work, 'upstream-extraction.json');
+  await mkdir(path.dirname(index), { recursive: true });
+  await writeFile(index, 'old global');
+  await writeFile(report, '{}');
+  await writeFile(lockPath, JSON.stringify(globalLock));
+  const options = { region: 'global', sevenzip };
+  const extractor = fakeExtractor();
+  const installer = path.join(project, 'wrong.exe');
+  await writeFile(installer, Buffer.alloc(bytes.length));
+  await assert.rejects(syncUpstream({ ...options, installer }, project, { extract: extractor.extract }), /SHA-256/);
+  await assert.rejects(syncUpstream(options, project, {
+    fetch: async (_, init) => {
+      assert.equal(init.redirect, 'error');
+      return { ok: true, redirected: true };
+    },
+  }), /重定向/);
+  assert.equal(extractor.calls.length, 0);
+  const release = globalRelease('2.1.0');
+  const fetch = async (input, init) => {
+    assert.equal(init.redirect, 'error');
+    if (input === globalConfig) return jsonResponse({ code: 0, data: { assets_host: globalOrigin } });
+    if (input === globalPointer) return jsonResponse({ url: globalManifestUrl });
+    if (input === globalManifestUrl) return jsonResponse(release);
+    assert.equal(input, release.platforms['windows-x86_64'].url);
+    return { ok: true, arrayBuffer: async () => bytes };
+  };
+  const files = { ...baseFiles, async rename(from, to) {
+    if (to === lockPath) throw new Error('injected GLOBAL lock failure');
+    await rename(from, to);
+  } };
+  await assert.rejects(syncUpstream({ ...options, updateLock: true }, project, {
+    fetch, files, extract: extractor.extract,
+  }), /GLOBAL lock failure/);
+  assert.equal(await readFile(index, 'utf8'), 'old global');
+  assert.equal(await readFile(report, 'utf8'), '{}');
+  assert.equal(await readFile(lockPath, 'utf8'), JSON.stringify(globalLock));
+  assert.deepEqual(await readProjectState(project), cn);
+  const result = await syncUpstream({ ...options, updateLock: true }, project, { fetch, extract: extractor.extract });
+  assert.equal(result.version, '2.1.0');
+  assert.equal(JSON.parse(await readFile(lockPath, 'utf8')).version, '2.1.0');
+  assert.deepEqual(await readProjectState(project), cn);
+});

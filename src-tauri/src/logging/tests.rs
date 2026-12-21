@@ -593,3 +593,14 @@ fn unsupported_log_level_is_rejected_before_enqueue() {
     assert_eq!(Level::parse("info"), Some(Level::Info));
     assert_eq!(Level::parse("ERROR"), None);
 }
+
+#[test]
+fn login_callback_and_detached_fields_never_reach_disk() {
+    for text in [
+        "WUWA-buddy://auth/callback?state=private&code=private",
+        "code=private state=private cuid=private user_id=private puid=private",
+        "overseas-oauth-done-private",
+    ] {
+        assert!(!redact(text).contains("private"));
+    }
+}
