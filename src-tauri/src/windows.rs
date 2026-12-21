@@ -679,7 +679,7 @@ fn build_window(
                     if crate::menu::hide_main_to_tray(&app) {
                         return;
                     }
-                    crate::lifecycle::request_exit(&app);
+                    crate::lifecycle::close_without_tray(&app);
                     return;
                 }
                 app.state::<WindowState>().remove_auxiliary(&label);

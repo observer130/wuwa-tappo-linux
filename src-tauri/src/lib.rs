@@ -19,7 +19,7 @@ mod windows;
 
 use tauri::{
     ipc::{Invoke, InvokeBody},
-    Emitter, Listener, Manager,
+    Manager,
 };
 
 fn handle(invoke: Invoke) -> bool {
@@ -167,20 +167,8 @@ pub fn run() {
             app.manage(counters);
             menu::setup(&handle)?;
             windows::setup(&handle)?;
-            // The official frontend asks the host to flush click counts and to
-            // close its socket before quitting, then waits for the matching
-            // `done` events. The counters themselves live in the webview and
-            // are persisted by the frontend whenever a click report succeeds,
-            // so acknowledge the flush instead of letting the webview time out.
-            let persist = handle.clone();
-            handle.listen("cat-persist-clicks-before-exit", move |_| {
-                let _ = persist.emit("cat-persist-clicks-done", ());
-            });
-            let disconnect = handle.clone();
-            handle.listen("cat-disconnect-socket-before-exit", move |_| {
-                socket::shutdown(&disconnect);
-                let _ = disconnect.emit("cat-disconnect-socket-done", ());
-            });
+            // The main WebView emits both exit acknowledgements after its
+            // async handlers finish. Native cleanup runs after exit_app.
             if let Err(error) = input::start(handle.clone()) {
                 eprintln!("Global input unavailable: {error}");
             }
