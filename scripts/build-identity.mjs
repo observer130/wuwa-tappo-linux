@@ -116,6 +116,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   console.log(`cargo:rustc-env=WUWA_MARKER=${marker(info)}`);
   console.log(`cargo:rustc-env=WUWA_IDENTIFIER=${config.identifier}`);
   console.log(`cargo:rustc-env=WUWA_TITLE=${config.productName}`);
+  console.log(`cargo:rustc-env=WUWA_REGION_NAME=${region.toUpperCase()}`);
+  console.log(`cargo:rustc-env=WUWA_API_HOST=${new URL(config.configUrl).hostname}`);
+  console.log(`cargo:rustc-env=WUWA_ASSET_HOST=${new URL(config.assetsOrigin).hostname}`);
+  console.log(`cargo:rustc-env=WUWA_RESOURCE_URL=${config.pointerUrl}`);
   console.log(`cargo:rustc-env=WUWA_BINARY=${config.binary}`);
   console.log(`cargo:rustc-env=WUWA_TRAY_ICON=${icons}/128x128.png`);
   console.log(`cargo:rustc-env=TAURI_CONFIG=${JSON.stringify(overlay)}`);

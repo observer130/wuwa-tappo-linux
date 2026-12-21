@@ -19,7 +19,7 @@ use tokio_tungstenite::{
 };
 use url::Url;
 
-const HOST: &str = "api-mc-wuwatappo.kurogames-global.com";
+const HOST: &str = env!("WUWA_API_HOST");
 const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -74,7 +74,13 @@ pub enum SocketData {
 
 fn validate_destination(value: &str) -> Result<Url, String> {
     let url = Url::parse(value).map_err(|_| "Invalid WebSocket URL")?;
-    if url.scheme() != "wss"
+    // Check the wire spelling as well as the parsed URL. URL parsers can
+    // discard an empty userinfo, a dot segment, or embedded control bytes.
+    let endpoint = value.split('?').next().unwrap_or_default();
+    if (endpoint != concat!("wss://", env!("WUWA_API_HOST"), "/socket.io/")
+        && endpoint != concat!("wss://", env!("WUWA_API_HOST"), ":443/socket.io/"))
+        || value.bytes().any(|b| b.is_ascii_control() || b == b' ')
+        || url.scheme() != "wss"
         || url.host_str() != Some(HOST)
         || url.port_or_known_default() != Some(443)
         || url.path() != "/socket.io/"
@@ -82,7 +88,7 @@ fn validate_destination(value: &str) -> Result<Url, String> {
         || url.password().is_some()
         || url.fragment().is_some()
     {
-        return Err("Only the official CN WebSocket endpoint is allowed".into());
+        return Err("Only the official regional WebSocket endpoint is allowed".into());
     }
     Ok(url)
 }
@@ -280,9 +286,6 @@ pub fn native_ws_connect(
     events: Channel<SocketEvent>,
 ) -> Result<(), String> {
     let key = caller_key(&window, &id)?;
-    if cfg!(wuwa_global) {
-        return Err("Native WebSocket is unavailable for GLOBAL".into());
-    }
     let request = request_for(&validate_destination(&url)?, &protocols)?;
     let (sender, receiver) = mpsc::channel(32);
     let (abort, registration) = AbortHandle::new_pair();
@@ -431,7 +434,36 @@ mod tests {
         let request = request_for(&url, &[]).unwrap();
         assert!(!request.headers().contains_key(header::ORIGIN));
         assert!(!request.headers().contains_key(header::COOKIE));
+        assert!(!request.headers().contains_key(header::AUTHORIZATION));
+        assert_eq!(
+            request.uri().query(),
+            Some("EIO=3&transport=websocket&token=synthetic")
+        );
+        let (expected, other) = if cfg!(wuwa_global) {
+            (
+                "api-wutheringwaves-wuwatappo.kurogames-global.com",
+                "api-mc-wuwatappo.kurogames-global.com",
+            )
+        } else {
+            (
+                "api-mc-wuwatappo.kurogames-global.com",
+                "api-wutheringwaves-wuwatappo.kurogames-global.com",
+            )
+        };
+        assert_eq!(HOST, expected);
+        let explicit =
+            validate_destination(&format!("wss://{HOST}:443/socket.io/?key=a%2Bb&key=b+c"))
+                .unwrap();
+        assert_eq!(
+            request_for(&explicit, &[]).unwrap().uri().query(),
+            Some("key=a%2Bb&key=b+c")
+        );
         for value in [
+            format!("wss://{other}/socket.io/"),
+            format!("wss://@{HOST}/socket.io/"),
+            format!("wss://{HOST}/../socket.io/"),
+            format!("wss://{HOST}/socket.io"),
+            format!("wss://{HOST}/socket.io/?q=x\r\nCookie:bad"),
             format!("ws://{HOST}/socket.io/"),
             format!("wss://{HOST}:444/socket.io/"),
             format!("wss://{HOST}/other"),
@@ -470,6 +502,7 @@ mod tests {
             "sample.v1"
         );
         assert!(request_for(&url, &["a,b".into()]).is_err());
+        assert!(request_for(&url, &["test\r\nOrigin: https://invalid".into()]).is_err());
         assert!(request_for(&url, &["same".into(), "same".into()]).is_err());
         assert!(close_frame(Some(1000), String::new()).is_ok());
         assert!(close_frame(Some(3001), "done".into()).is_ok());
@@ -502,6 +535,45 @@ mod tests {
         remove_connections(&state, None);
         assert!(state.connections.lock().unwrap().is_empty());
         assert!(handles[0].is_aborted());
+    }
+
+    // Keep normal builds and tests offline. This explicit smoke test never
+    // sends a Socket.IO login packet, session identifier or room command.
+    #[tokio::test]
+    #[ignore = "contacts the selected official WebSocket endpoint"]
+    async fn live_regional_engine_handshake_and_reconnect() {
+        crate::install_crypto_provider();
+        let url = validate_destination(&format!(
+            "wss://{HOST}/socket.io/?EIO=3&transport=websocket"
+        ))
+        .unwrap();
+        let mut previous = None;
+        for _ in 0..2 {
+            let request = request_for(&url, &[]).unwrap();
+            let (mut socket, _) = tokio::time::timeout(
+                CONNECT_TIMEOUT,
+                connect_async_with_config(request, None, false),
+            )
+            .await
+            .expect("handshake timed out")
+            .unwrap_or_else(|e| panic!("{}", safe_error(&e)));
+            let frame = tokio::time::timeout(CONNECT_TIMEOUT, socket.next())
+                .await
+                .expect("missing Engine.IO open")
+                .expect("connection closed")
+                .unwrap_or_else(|e| panic!("{}", safe_error(&e)));
+            let Message::Text(text) = frame else {
+                panic!("expected an Engine.IO text packet")
+            };
+            let open: serde_json::Value =
+                serde_json::from_str(text.strip_prefix('0').expect("expected Engine.IO open"))
+                    .unwrap();
+            let sid = open["sid"].as_str().expect("missing session id");
+            assert!(!sid.is_empty() && previous.as_deref() != Some(sid));
+            assert!(open["pingInterval"].as_u64().is_some_and(|ms| ms > 0));
+            previous = Some(sid.to_owned());
+            socket.close(None).await.unwrap();
+        }
     }
 
     #[tokio::test]

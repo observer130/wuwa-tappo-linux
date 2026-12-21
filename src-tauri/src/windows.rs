@@ -151,12 +151,9 @@ fn css_to_logical(app: &AppHandle) -> f64 {
 /// events).
 fn initialize(label: &str) -> Result<String, String> {
     let mut initialization = format!(
-        "{}\n((globalBuild) => {{ {} }})({});",
-        if cfg!(wuwa_global) {
-            ""
-        } else {
-            include_str!("../../scripts/websocket.js")
-        },
+        "{}({:?});\n((globalBuild) => {{ {} }})({});",
+        include_str!("../../scripts/websocket.js"),
+        env!("WUWA_API_HOST"),
         include_str!("../../scripts/platform.js"),
         cfg!(wuwa_global)
     );
@@ -2046,6 +2043,8 @@ mod tests {
         // initialization string: a failure there must not disable cookies or
         // the WebSocket bridge for every window.
         let shared = initialize("login").expect("login initialization");
+        assert!(shared.contains(env!("WUWA_API_HOST")));
+        assert!(shared.contains("native_ws_connect"));
         assert!(!shared.contains("wuwatappo-login-accounts"));
         assert!(!shared.contains("wuwatappo-login-phones"));
         assert_eq!(login_history_script("main"), "");
