@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
-import { assetsOrigin, compareUpstream, configUrl, discoverUpstream, officialAssetUrl, parseManifest, parseOptions, validateLock, verifyInstaller } from '../scripts/sync-upstream.mjs';
+import { assetsOrigin, compareUpstream, configUrl, discoverUpstream, officialAssetUrl, parseManifest, parseOptions, syncUpstream, validateLock, verifyInstaller } from '../scripts/sync-upstream.mjs';
 
 const url = `${assetsOrigin}/app/release/WuwaTappo-cn_1.0.0_x64-setup.exe`;
 const manifestUrl = `${assetsOrigin}/app/version-json/latest.json?t=1`;
@@ -93,4 +95,368 @@ test('CLI keeps read-only check separate from downloads and extracts', () => {
 test('checked-in resource lock remains a valid pinned CN artifact', async () => {
   const current = JSON.parse(await readFile(new URL('../upstream-cn.json', import.meta.url), 'utf8'));
   assert.equal(validateLock(current).region, 'CN');
+});
+
+const baseFiles = { access, mkdir, mkdtemp, readFile, rename, rm, writeFile };
+const sevenzip = '/bin/true';
+
+function installerRelease(version, content, { signature: releaseSignature = signature, directory = 'release' } = {}) {
+  const releaseUrl = `${assetsOrigin}/app/${directory}/WuwaTappo-cn_${version}_x64-setup.exe`;
+  const releaseManifest = { version, platforms: { 'windows-x86_64': { url: releaseUrl, signature: releaseSignature } } };
+  const parsed = parseManifest(releaseManifest, manifestUrl);
+  const installer = Buffer.from(content);
+  return {
+    manifest: releaseManifest,
+    bytes: installer,
+    lock: { ...parsed, installer: { ...parsed.installer, size: installer.length, sha256: createHash('sha256').update(installer).digest('hex') } },
+  };
+}
+
+function jsonResponse(value) {
+  return { ok: true, status: 200, json: async () => structuredClone(value) };
+}
+
+function fakeFetch({ manifest: servedManifest, bytes: installerBytes }) {
+  const installerUrl = servedManifest.platforms['windows-x86_64'].url;
+  const installer = Buffer.from(installerBytes);
+  return async (input, options) => {
+    assert.equal(options.redirect, 'error');
+    if (input === configUrl) return jsonResponse({ code: 0, data: { assets_host: assetsOrigin } });
+    if (input === `${assetsOrigin}/app/json-host/latest_host.json`) return jsonResponse({ url: manifestUrl });
+    if (input === manifestUrl) return jsonResponse(servedManifest);
+    if (input === installerUrl) return {
+      ok: true, status: 200,
+      arrayBuffer: async () => installer.buffer.slice(installer.byteOffset, installer.byteOffset + installer.byteLength),
+    };
+    throw new Error(`unexpected fetch: ${input}`);
+  };
+}
+
+async function makeProject() {
+  const directory = await mkdtemp(path.join(tmpdir(), 'wuwa-upstream-sync-'));
+  await mkdir(path.join(directory, 'frontend'), { recursive: true });
+  await mkdir(path.join(directory, '.work'), { recursive: true });
+  await writeFile(path.join(directory, 'frontend', 'index.html'), '<html>old frontend</html>\n');
+  await writeFile(path.join(directory, 'upstream-cn.json'), `${JSON.stringify(lock(), null, 2)}\n`);
+  await writeFile(path.join(directory, '.work', 'upstream-extraction.json'), '{"old":true}\n');
+  return directory;
+}
+
+async function readProjectState(project) {
+  return {
+    frontend: await readFile(path.join(project, 'frontend', 'index.html'), 'utf8'),
+    lock: await readFile(path.join(project, 'upstream-cn.json'), 'utf8'),
+    report: await readFile(path.join(project, '.work', 'upstream-extraction.json'), 'utf8'),
+  };
+}
+
+async function stagingDirectories(project) {
+  return (await readdir(path.join(project, '.work')))
+    .filter(name => name.startsWith('upstream-') && name !== 'upstream-extraction.json');
+}
+
+async function temporaryEntries(project) {
+  return [
+    ...(await readdir(project)).filter(name => name.endsWith('.tmp')),
+    ...(await readdir(path.join(project, '.work'))).filter(name => name.endsWith('.tmp')),
+  ];
+}
+
+function fakeExtractor(files = { 'index.html': '<html>new frontend</html>\n' }) {
+  const calls = [];
+  const extract = async ({ output }) => {
+    calls.push(output);
+    await mkdir(output, { recursive: true });
+    let count = 0;
+    for (const [name, content] of Object.entries(files)) {
+      await mkdir(path.dirname(path.join(output, name)), { recursive: true });
+      await writeFile(path.join(output, name), content);
+      count += 1;
+    }
+    return JSON.stringify({ output, count, staticReferences: 0, assets: [] });
+  };
+  return { extract, calls };
+}
+
+test('sync update commits frontend, lock and report and cleans staging', async () => {
+  const project = await makeProject();
+  try {
+    const old = await readProjectState(project);
+    const next = installerRelease('1.1.0', 'next installer bytes');
+    const extractor = fakeExtractor({ 'index.html': '<html>next frontend</html>\n', 'assets/main.js': 'console.log(1);\n' });
+    const renames = [];
+    const files = {
+      ...baseFiles,
+      rename: async (from, to) => {
+        renames.push({ from, to });
+        return rename(from, to);
+      },
+    };
+    const result = await syncUpstream({ updateLock: true, sevenzip }, project, {
+      fetch: fakeFetch(next), extract: extractor.extract, files,
+    });
+    assert.equal(result.version, '1.1.0');
+    assert.equal(result.files, 2);
+    assert.equal(await readFile(path.join(project, 'frontend', 'index.html'), 'utf8'), '<html>next frontend</html>\n');
+    assert.equal(await readFile(path.join(project, 'frontend', 'assets', 'main.js'), 'utf8'), 'console.log(1);\n');
+    const updated = JSON.parse(await readFile(path.join(project, 'upstream-cn.json'), 'utf8'));
+    assert.equal(updated.version, '1.1.0');
+    assert.equal(updated.installer.url, next.lock.installer.url);
+    assert.equal(updated.installer.signature, next.lock.installer.signature);
+    assert.equal(updated.installer.sha256, next.lock.installer.sha256);
+    assert.equal(updated.installer.size, next.bytes.length);
+    assert.notEqual(await readFile(path.join(project, 'upstream-cn.json'), 'utf8'), old.lock);
+    assert.deepEqual(JSON.parse(await readFile(path.join(project, '.work', 'upstream-extraction.json'), 'utf8')), {
+      output: extractor.calls[0], count: 2, staticReferences: 0, assets: [],
+    });
+    const lockPath = path.join(project, 'upstream-cn.json');
+    const lockReplacements = renames.filter(item => item.to === lockPath);
+    assert.equal(lockReplacements.length, 1);
+    assert.equal(path.dirname(lockReplacements[0].from), project);
+    assert.match(path.basename(lockReplacements[0].from), /^\.upstream-cn\.json\..*\.tmp$/);
+    assert.deepEqual(await stagingDirectories(project), []);
+    assert.deepEqual(await temporaryEntries(project), []);
+  } finally { await rm(project, { recursive: true, force: true }); }
+});
+
+test('sync update allows same-version metadata changes when installer content matches', async () => {
+  const project = await makeProject();
+  try {
+    const next = installerRelease('1.0.0', bytes, { signature: 'republished-signature', directory: 'republished' });
+    assert.notEqual(next.lock.installer.url, lock().installer.url);
+    assert.equal(next.lock.installer.sha256, lock().installer.sha256);
+    const extractor = fakeExtractor();
+    const result = await syncUpstream({ updateLock: true, sevenzip }, project, {
+      fetch: fakeFetch(next), extract: extractor.extract,
+    });
+    assert.equal(result.version, '1.0.0');
+    assert.equal(extractor.calls.length, 1);
+    const updated = JSON.parse(await readFile(path.join(project, 'upstream-cn.json'), 'utf8'));
+    assert.equal(updated.version, '1.0.0');
+    assert.equal(updated.installer.url, next.lock.installer.url);
+    assert.equal(updated.installer.signature, 'republished-signature');
+    assert.equal(updated.installer.sha256, next.lock.installer.sha256);
+    assert.equal(updated.installer.size, bytes.length);
+    assert.equal(await readFile(path.join(project, 'frontend', 'index.html'), 'utf8'), '<html>new frontend</html>\n');
+    assert.deepEqual(await stagingDirectories(project), []);
+    assert.deepEqual(await temporaryEntries(project), []);
+  } finally { await rm(project, { recursive: true, force: true }); }
+});
+
+test('sync update rejects same-version installer content changes before extracting', async () => {
+  const project = await makeProject();
+  try {
+    const old = await readProjectState(project);
+    const changed = installerRelease('1.0.0', 'changed content with a different size');
+    const extractor = fakeExtractor();
+    await assert.rejects(syncUpstream({ updateLock: true, sevenzip }, project, {
+      fetch: fakeFetch(changed), extract: extractor.extract,
+    }), /同版本 1\.0\.0.*安装包内容.*不一致.*核对官方发布与版本号/);
+    assert.equal(extractor.calls.length, 0);
+    assert.deepEqual(await readProjectState(project), old);
+    assert.deepEqual(await stagingDirectories(project), []);
+    assert.deepEqual((await readdir(path.join(project, '.work'))).filter(name => name !== 'upstream-extraction.json'), []);
+    assert.deepEqual(await temporaryEntries(project), []);
+  } finally { await rm(project, { recursive: true, force: true }); }
+});
+
+test('sync update rejects same-version installer content changes behind republished URL and signature', async () => {
+  const project = await makeProject();
+  try {
+    const old = await readProjectState(project);
+    const tampered = Buffer.alloc(bytes.length, 0x41);
+    const changed = installerRelease('1.0.0', tampered, { signature: 'changed-signature', directory: 'new-release' });
+    assert.notEqual(changed.lock.installer.url, lock().installer.url);
+    assert.notEqual(changed.lock.installer.sha256, lock().installer.sha256);
+    assert.equal(changed.bytes.length, bytes.length);
+    const extractor = fakeExtractor();
+    await assert.rejects(syncUpstream({ updateLock: true, sevenzip }, project, {
+      fetch: fakeFetch(changed), extract: extractor.extract,
+    }), /同版本 1\.0\.0.*安装包内容.*不一致/);
+    assert.equal(extractor.calls.length, 0);
+    assert.deepEqual(await readProjectState(project), old);
+    assert.deepEqual(await stagingDirectories(project), []);
+    assert.deepEqual(await temporaryEntries(project), []);
+  } finally { await rm(project, { recursive: true, force: true }); }
+});
+
+test('sync update leaves old frontend, lock and report intact when extraction fails', async () => {
+  const project = await makeProject();
+  try {
+    const old = await readProjectState(project);
+    const next = installerRelease('1.1.0', 'next installer bytes');
+    let calls = 0;
+    const extract = async () => {
+      calls += 1;
+      throw new Error('国服资源提取失败：injected');
+    };
+    await assert.rejects(syncUpstream({ updateLock: true, sevenzip }, project, {
+      fetch: fakeFetch(next), extract,
+    }), /国服资源提取失败：injected/);
+    assert.equal(calls, 1);
+    assert.deepEqual(await readProjectState(project), old);
+    assert.deepEqual(await stagingDirectories(project), []);
+    assert.deepEqual(await temporaryEntries(project), []);
+  } finally { await rm(project, { recursive: true, force: true }); }
+});
+
+test('sync update restores the old frontend when the frontend switch fails', async () => {
+  const project = await makeProject();
+  try {
+    const old = await readProjectState(project);
+    const next = installerRelease('1.1.0', 'next installer bytes');
+    const extractor = fakeExtractor();
+    const frontendPath = path.join(project, 'frontend');
+    const files = {
+      ...baseFiles,
+      rename: async (from, to) => {
+        if (to === frontendPath && path.basename(from) === 'frontend') throw new Error('injected frontend switch failure');
+        return rename(from, to);
+      },
+    };
+    await assert.rejects(syncUpstream({ updateLock: true, sevenzip }, project, {
+      fetch: fakeFetch(next), extract: extractor.extract, files,
+    }), /injected frontend switch failure/);
+    assert.equal(extractor.calls.length, 1);
+    assert.deepEqual(await readProjectState(project), old);
+    assert.deepEqual(await readdir(frontendPath), ['index.html']);
+    assert.deepEqual(await stagingDirectories(project), []);
+    assert.deepEqual(await temporaryEntries(project), []);
+  } finally { await rm(project, { recursive: true, force: true }); }
+});
+
+test('sync update rolls back the frontend and report when the lock cannot be written', async () => {
+  const project = await makeProject();
+  try {
+    const old = await readProjectState(project);
+    const next = installerRelease('1.1.0', 'next installer bytes');
+    const extractor = fakeExtractor();
+    const files = {
+      ...baseFiles,
+      writeFile: async (filename, data, options) => {
+        if (path.basename(filename).startsWith('.upstream-cn.json.')) throw new Error('injected lock write failure');
+        return writeFile(filename, data, options);
+      },
+    };
+    await assert.rejects(syncUpstream({ updateLock: true, sevenzip }, project, {
+      fetch: fakeFetch(next), extract: extractor.extract, files,
+    }), /injected lock write failure/);
+    assert.deepEqual(await readProjectState(project), old);
+    assert.deepEqual(await readdir(path.join(project, 'frontend')), ['index.html']);
+    assert.deepEqual(await stagingDirectories(project), []);
+    assert.deepEqual((await readdir(project)).filter(name => name.startsWith('.upstream-cn.json.')), []);
+    assert.deepEqual(await temporaryEntries(project), []);
+  } finally { await rm(project, { recursive: true, force: true }); }
+});
+
+test('sync update removes the lock temporary file when replacing the lock fails', async () => {
+  const project = await makeProject();
+  try {
+    const old = await readProjectState(project);
+    const next = installerRelease('1.1.0', 'next installer bytes');
+    const extractor = fakeExtractor();
+    const lockPath = path.join(project, 'upstream-cn.json');
+    const files = {
+      ...baseFiles,
+      rename: async (from, to) => {
+        if (to === lockPath) throw new Error('injected lock rename failure');
+        return rename(from, to);
+      },
+    };
+    await assert.rejects(syncUpstream({ updateLock: true, sevenzip }, project, {
+      fetch: fakeFetch(next), extract: extractor.extract, files,
+    }), /injected lock rename failure/);
+    assert.deepEqual(await readProjectState(project), old);
+    assert.deepEqual(await readdir(path.join(project, 'frontend')), ['index.html']);
+    assert.deepEqual(await stagingDirectories(project), []);
+    assert.deepEqual((await readdir(project)).filter(name => name.startsWith('.upstream-cn.json.')), []);
+    assert.deepEqual(await temporaryEntries(project), []);
+  } finally { await rm(project, { recursive: true, force: true }); }
+});
+
+test('sync update rolls back the frontend when the extraction report cannot be written', async () => {
+  const project = await makeProject();
+  try {
+    const old = await readProjectState(project);
+    const next = installerRelease('1.1.0', 'next installer bytes');
+    const extractor = fakeExtractor();
+    const files = {
+      ...baseFiles,
+      writeFile: async (filename, data, options) => {
+        if (path.basename(filename).startsWith('.upstream-extraction.json.')) throw new Error('injected report write failure');
+        return writeFile(filename, data, options);
+      },
+    };
+    await assert.rejects(syncUpstream({ updateLock: true, sevenzip }, project, {
+      fetch: fakeFetch(next), extract: extractor.extract, files,
+    }), /injected report write failure/);
+    assert.deepEqual(await readProjectState(project), old);
+    assert.deepEqual(await readdir(path.join(project, 'frontend')), ['index.html']);
+    assert.deepEqual(await stagingDirectories(project), []);
+    assert.deepEqual(await temporaryEntries(project), []);
+  } finally { await rm(project, { recursive: true, force: true }); }
+});
+
+test('sync update retains recoverable backups when rollback itself fails', async () => {
+  const project = await makeProject();
+  try {
+    const old = await readProjectState(project);
+    const next = installerRelease('1.1.0', 'next installer bytes');
+    const extractor = fakeExtractor();
+    const frontendPath = path.join(project, 'frontend');
+    const files = {
+      ...baseFiles,
+      writeFile: async (filename, data, options) => {
+        if (path.basename(filename).startsWith('.upstream-extraction.json.')) throw new Error('injected report write failure');
+        return writeFile(filename, data, options);
+      },
+      rename: async (from, to) => {
+        if (to === frontendPath && path.basename(from) === 'previous-frontend') throw new Error('injected restore failure');
+        return rename(from, to);
+      },
+    };
+    let failure;
+    await assert.rejects(syncUpstream({ updateLock: true, sevenzip }, project, {
+      fetch: fakeFetch(next), extract: extractor.extract, files,
+    }), error => { failure = error; return true; });
+    assert.match(failure.message, /injected report write failure/);
+    assert.match(failure.message, /回滚未完成/);
+    assert.match(failure.message, /请手动恢复/);
+    const staging = await stagingDirectories(project);
+    assert.equal(staging.length, 1);
+    const stagingPath = path.join(project, '.work', staging[0]);
+    assert.ok(failure.message.includes(stagingPath));
+    assert.equal(await readFile(path.join(stagingPath, 'previous-frontend', 'index.html'), 'utf8'), old.frontend);
+    assert.equal(await readFile(path.join(stagingPath, 'previous-lock.json'), 'utf8'), old.lock);
+    assert.equal(await readFile(path.join(stagingPath, 'previous-report.json'), 'utf8'), old.report);
+    assert.equal(await readFile(path.join(stagingPath, 'failed-frontend', 'index.html'), 'utf8'), '<html>new frontend</html>\n');
+    assert.equal(await readFile(path.join(project, 'upstream-cn.json'), 'utf8'), old.lock);
+    assert.equal(await readFile(path.join(project, '.work', 'upstream-extraction.json'), 'utf8'), old.report);
+    await assert.rejects(access(frontendPath), /ENOENT/);
+  } finally { await rm(project, { recursive: true, force: true }); }
+});
+
+test('sync with a locked local installer restores the old frontend when the report fails', async () => {
+  const project = await makeProject();
+  try {
+    const old = await readProjectState(project);
+    const installer = path.join(project, 'locked-installer.exe');
+    await writeFile(installer, bytes);
+    const extractor = fakeExtractor();
+    const files = {
+      ...baseFiles,
+      writeFile: async (filename, data, options) => {
+        if (path.basename(filename).startsWith('.upstream-extraction.json.')) throw new Error('injected report write failure');
+        return writeFile(filename, data, options);
+      },
+    };
+    await assert.rejects(syncUpstream({ installer, sevenzip }, project, {
+      extract: extractor.extract, files,
+    }), /injected report write failure/);
+    assert.equal(extractor.calls.length, 1);
+    assert.deepEqual(await readProjectState(project), old);
+    assert.deepEqual(await readdir(path.join(project, 'frontend')), ['index.html']);
+    assert.deepEqual(await stagingDirectories(project), []);
+    assert.deepEqual(await temporaryEntries(project), []);
+  } finally { await rm(project, { recursive: true, force: true }); }
 });

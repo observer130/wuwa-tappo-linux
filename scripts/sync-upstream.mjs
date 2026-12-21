@@ -1,10 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { access, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+const fileOps = { access, mkdir, mkdtemp, readFile, rename, rm, writeFile };
 export const configUrl = 'https://api-mc-wuwatappo.kurogames-global.com/api/common/activity-config';
 export const assetsOrigin = 'https://mc-wuwatappo.kurogames-global.com';
 
@@ -73,9 +74,28 @@ export async function discoverUpstream(fetcher = fetch) {
   return parseManifest(await fetchJson(manifestUrl, fetcher), manifestUrl);
 }
 
-async function exists(filename) {
-  try { await access(filename); return true; }
+async function exists(filename, files = fileOps) {
+  try { await files.access(filename); return true; }
   catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+}
+
+async function readReport(filename, files) {
+  try { return { exists: true, content: await files.readFile(filename, 'utf8') }; }
+  catch (error) { if (error.code === 'ENOENT') return { exists: false, content: null }; throw error; }
+}
+
+async function atomicWrite(filename, content, files) {
+  const temporary = path.join(path.dirname(filename), `.${path.basename(filename)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+  try {
+    await files.writeFile(temporary, content);
+    await files.rename(temporary, filename);
+  } catch (error) {
+    try { await files.rm(temporary, { force: true }); }
+    catch (cleanupError) {
+      throw new Error(`${error.message}；临时文件 ${temporary} 未能清理，请手动删除。`, { cause: error });
+    }
+    throw error;
+  }
 }
 
 export function findSevenZip(explicit, environment = process.env) {
@@ -87,56 +107,117 @@ export function findSevenZip(explicit, environment = process.env) {
   throw new Error('未找到 7-Zip。请先安装 7zip，或通过 --sevenzip /路径/7zz 指定。');
 }
 
-async function installerBytes(lock, options, work) {
-  if (options.installer) return { filename: path.resolve(options.installer), bytes: await readFile(options.installer) };
+async function installerBytes(lock, options, work, files, fetcher) {
+  if (options.installer) return { filename: path.resolve(options.installer), bytes: await files.readFile(options.installer) };
   const parts = new URL(lock.installer.url).pathname.split('/').filter(Boolean).map(encodeURIComponent);
   const filename = path.join(work, 'installers', ...parts);
-  if (!options.updateLock && await exists(filename)) return { filename, bytes: await readFile(filename) };
-  const response = await fetch(lock.installer.url, { redirect: 'error', signal: AbortSignal.timeout(300_000) });
+  if (!options.updateLock && await exists(filename, files)) return { filename, bytes: await files.readFile(filename) };
+  const response = await fetcher(lock.installer.url, { redirect: 'error', signal: AbortSignal.timeout(300_000) });
   if (!response.ok) throw new Error(`下载国服安装包失败：HTTP ${response.status}`);
   const bytes = Buffer.from(await response.arrayBuffer());
-  if (lock.installer.sha256) verifyInstaller(bytes, lock);
-  await mkdir(path.dirname(filename), { recursive: true });
-  await writeFile(`${filename}.download`, bytes);
-  await rename(`${filename}.download`, filename);
-  return { filename, bytes };
+  return {
+    filename,
+    bytes,
+    persist: async () => {
+      await files.mkdir(path.dirname(filename), { recursive: true });
+      await atomicWrite(filename, bytes, files);
+    },
+  };
 }
 
-export async function syncUpstream(options = {}, projectRoot = root) {
+async function extractInstallerAssets({ projectRoot, installer, sevenzip, output }) {
+  const result = spawnSync(process.execPath, [path.join(projectRoot, 'scripts/extract-assets.mjs'),
+    '--installer', installer, '--sevenzip', sevenzip, '--output', output], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`国服资源提取失败：${result.stderr.trim() || result.stdout.trim()}`);
+  return result.stdout;
+}
+
+// `internals` exists for tests to replace the network, extractor and fs layer; the CLI never passes it.
+export async function syncUpstream(options = {}, projectRoot = root, internals = {}) {
+  const files = internals.files ?? fileOps;
+  const fetcher = internals.fetch ?? fetch;
+  const extract = internals.extract ?? extractInstallerAssets;
   const lockPath = path.join(projectRoot, 'upstream-cn.json');
-  const current = validateLock(JSON.parse(await readFile(lockPath, 'utf8')));
-  const latest = options.check || options.updateLock ? await discoverUpstream() : current;
+  const currentText = await files.readFile(lockPath, 'utf8');
+  const current = validateLock(JSON.parse(currentText));
+  const latest = options.check || options.updateLock ? await discoverUpstream(fetcher) : current;
   const comparison = compareUpstream(current, latest);
   if (options.check) return comparison;
   const target = options.updateLock ? latest : current;
   const sevenzip = findSevenZip(options.sevenzip);
   const work = path.join(projectRoot, '.work');
-  await mkdir(work, { recursive: true });
-  const { filename, bytes } = await installerBytes(target, options, work);
+  const installer = await installerBytes(target, options, work, files, fetcher);
+  const { filename, bytes } = installer;
+  let nextLock = target;
   if (options.updateLock) {
-    target.installer = { ...target.installer, sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length };
-    // A same-version download must not silently replace a previously pinned artifact.
-    if (!comparison.changed) verifyInstaller(bytes, current);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    // A same-version download must not silently replace a previously pinned artifact,
+    // even when the URL or signature was republished.
+    if (target.version === current.version && (bytes.length !== current.installer.size || sha256 !== current.installer.sha256)) {
+      throw new Error(`官方同版本 ${current.version} 的安装包内容与当前锁定值不一致：大小或 SHA-256 已变化；请核对官方发布与版本号后再决定是否更新。`);
+    }
+    nextLock = { ...target, installer: { ...target.installer, sha256, size: bytes.length } };
   }
-  verifyInstaller(bytes, target);
-  const staging = await mkdtemp(path.join(work, 'upstream-'));
+  verifyInstaller(bytes, nextLock);
+  if (installer.persist) await installer.persist();
+  await files.mkdir(work, { recursive: true });
+  const staging = await files.mkdtemp(path.join(work, 'upstream-'));
   const output = path.join(staging, 'frontend');
   const frontend = path.join(projectRoot, 'frontend');
   const backup = path.join(staging, 'previous-frontend');
+  const reportPath = path.join(work, 'upstream-extraction.json');
+  const lockText = options.updateLock ? `${JSON.stringify(nextLock, null, 2)}\n` : null;
+  let keepStaging = false;
   try {
-    const result = spawnSync(process.execPath, [path.join(projectRoot, 'scripts/extract-assets.mjs'),
-      '--installer', filename, '--sevenzip', sevenzip, '--output', output], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
-    if (result.error) throw result.error;
-    if (result.status !== 0) throw new Error(`国服资源提取失败：${result.stderr.trim() || result.stdout.trim()}`);
-    const extracted = JSON.parse(result.stdout);
-    const hadFrontend = await exists(frontend);
-    if (hadFrontend) await rename(frontend, backup);
-    try { await rename(output, frontend); }
-    catch (error) { if (hadFrontend) await rename(backup, frontend); throw error; }
-    if (options.updateLock) await writeFile(lockPath, `${JSON.stringify(target, null, 2)}\n`);
-    await writeFile(path.join(work, 'upstream-extraction.json'), result.stdout);
-    return { ...comparison, version: target.version, region: target.region, files: extracted.count, staticReferences: extracted.staticReferences };
-  } finally { await rm(staging, { recursive: true, force: true }); }
+    const stdout = await extract({ projectRoot, installer: filename, sevenzip, output });
+    const extracted = JSON.parse(stdout);
+    const result = { ...comparison, version: target.version, region: target.region, files: extracted.count, staticReferences: extracted.staticReferences };
+    const hadFrontend = await exists(frontend, files);
+    const oldReport = await readReport(reportPath, files);
+    // Keep copies of everything the commit replaces so a failed rollback or crash
+    // still leaves a recoverable previous state in the staging directory.
+    if (lockText !== null) await files.writeFile(path.join(staging, 'previous-lock.json'), currentText);
+    if (oldReport.exists) await files.writeFile(path.join(staging, 'previous-report.json'), oldReport.content);
+    let frontendMoved = false;
+    let frontendSwitched = false;
+    let reportReplaced = false;
+    try {
+      if (hadFrontend) {
+        await files.rename(frontend, backup);
+        frontendMoved = true;
+      }
+      await files.rename(output, frontend);
+      frontendSwitched = true;
+      await atomicWrite(reportPath, stdout, files);
+      reportReplaced = true;
+      if (lockText !== null) await atomicWrite(lockPath, lockText, files);
+    } catch (error) {
+      const failures = [];
+      if (reportReplaced) {
+        try {
+          if (oldReport.exists) await atomicWrite(reportPath, oldReport.content, files);
+          else await files.rm(reportPath, { force: true });
+        } catch (restoreError) { failures.push(`恢复提取报告失败：${restoreError.message}`); }
+      }
+      try {
+        if (frontendSwitched) {
+          await files.rename(frontend, path.join(staging, 'failed-frontend'));
+          if (hadFrontend) await files.rename(backup, frontend);
+        } else if (frontendMoved) {
+          await files.rename(backup, frontend);
+        }
+      } catch (restoreError) { failures.push(`恢复旧 frontend 失败：${restoreError.message}`); }
+      if (failures.length) {
+        keepStaging = true;
+        throw new Error(`${error.message}；回滚未完成：${failures.join('；')}。旧 frontend、upstream-cn.json 与提取报告备份保留在 ${staging}，请手动恢复。`, { cause: error });
+      }
+      throw error;
+    }
+    return result;
+  } finally {
+    if (!keepStaging) await files.rm(staging, { recursive: true, force: true });
+  }
 }
 
 export function parseOptions(args) {

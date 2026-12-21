@@ -42,6 +42,10 @@ npm run upstream:update      # 等价于 node scripts/sync-upstream.mjs --update
 node scripts/sync-upstream.mjs
 ```
 
+同步脚本先校验安装包，再把提取结果写到 `.work/` 暂存目录，然后切换 `frontend/`、写入 `.work/upstream-extraction.json`，最后用同目录临时文件加 rename 原子替换 `upstream-cn.json`。任一步失败都会恢复旧的 `frontend/`、锁文件与提取报告，不留下半更新的 frontend 或截断的锁文件；成功后才清理暂存与备份。若回滚本身失败，暂存目录会连同旧前端、旧锁文件与旧报告备份一起保留，错误信息会给出可恢复位置。
+
+`--update-lock` 遇到与当前锁定版本相同但安装包大小或 SHA-256 已变化的资源时会直接拒绝并提示核对官方发布与版本号，不会替换 frontend、锁文件或提取报告；同版本且内容一致时允许更新锁中的 URL、签名等元数据，版本号变化时按新版本正常更新。
+
 手动提取（已有安装包时）：
 
 ```bash
