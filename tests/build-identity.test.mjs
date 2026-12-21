@@ -96,6 +96,17 @@ test('side-by-side menu install, launch and uninstall keep desktop files and use
   const registration = await readFile(auth, 'utf8');
   assert.ok(registration.includes('wuwatappo-global-linux" --auth-callback %u'));
   assert.ok(!registration.includes('run.sh'));
+  const launchGlobal = () => {
+    const result = spawnSync('bash', ['run.sh', '--region', 'global'], { cwd: home, env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), 'global');
+    return result.stderr;
+  };
+  assert.doesNotMatch(launchGlobal(), /--register-callback/);
+  await writeFile(auth, registration.replace(home, home + '/old'));
+  assert.match(launchGlobal(), /--register-callback/);
+  run('install.sh', '--region', 'global', '--register-callback');
+  assert.doesNotMatch(launchGlobal(), /--register-callback/);
   run('install.sh', '--region', 'global', '--unregister-callback');
   await assert.rejects(readFile(auth), /ENOENT/);
   env.HANDLER = 'someone-else.desktop';

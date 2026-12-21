@@ -31,8 +31,14 @@ if [[ ! -x "$BIN" ]]; then
   exit 1
 fi
 
-if [[ "$REGION" == global && "$(xdg-mime query default x-scheme-handler/wuwa-buddy 2>/dev/null || true)" != wuwa-tappo-global-auth.desktop ]]; then
-  echo "GLOBAL browser login needs ./install.sh$REGION_ARGS --register-callback (check desktop defaults)." >&2
+if [[ "$REGION" == global ]]; then
+  AUTH_ID=wuwa-tappo-global-auth.desktop
+  AUTH_FILE="${XDG_DATA_HOME:-$HOME/.local/share}/applications/$AUTH_ID"
+  # The same desktop ID can still point to an older extraction or the deb.
+  if [[ "$(xdg-mime query default x-scheme-handler/wuwa-buddy 2>/dev/null || true)" != "$AUTH_ID" ]] ||
+     ! grep -Fxq "Exec=\"$BIN\" --auth-callback %u" "$AUTH_FILE" 2>/dev/null; then
+    echo "GLOBAL browser login needs ./install.sh$REGION_ARGS --register-callback (check desktop defaults)." >&2
+  fi
 fi
 
 export GDK_BACKEND=x11

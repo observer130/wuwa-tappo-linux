@@ -20,7 +20,7 @@ The expected result is `wuwa-tappo-global-auth.desktop`.
 
 - **No result** — Install `xdg-utils` and `desktop-file-utils`, then run `./install.sh --register-callback` without sudo. This does not change input permissions. In a source checkout, use `./install.sh --region global --register-callback` after building the release.
 - **Another app owns the scheme** — Review your desktop's default applications. The installer will not silently change an existing selection. Only accept the browser prompt if it names the expected handler.
-- **The wrong copy opens** — A user entry takes precedence over the deb's system entry. Run `./install.sh --unregister-callback` in the old directory before moving or switching installations. Register again at the new path. Full uninstall removes a matching user entry.
+- **The wrong copy opens** — The launcher checks that the user entry points to the current executable, even if the handler name matches. A user entry takes precedence over the deb's system entry. Run `./install.sh --unregister-callback` in the old directory before moving or switching installations. Register again at the new path. Full uninstall removes a matching user entry.
 - **The app is already running** — Exit CN or an older GLOBAL executable. The sender and receiver must be the same Linux user running the same executable. Check access to `/proc` and your private runtime directory. If GLOBAL is hidden, press F9 or open Settings from the tray.
 - **Sign-in expired or was cancelled** — Start a new attempt from the app and finish on the newest page within 15 minutes. The official frontend requires an access token and account identifier. A code alone cannot complete this flow.
 
