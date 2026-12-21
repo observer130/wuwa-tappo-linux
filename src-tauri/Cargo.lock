@@ -5015,7 +5015,7 @@ dependencies = [
 
 [[package]]
 name = "wuwatappo-linux"
-version = "1.0.6-1"
+version = "1.0.6-2"
 dependencies = [
  "futures-util",
  "gdkx11",
