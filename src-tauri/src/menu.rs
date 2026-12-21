@@ -132,7 +132,7 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
         );
         return Ok(());
     }
-    let icon = match tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png")) {
+    let icon = match tauri::image::Image::from_bytes(include_bytes!(env!("WUWA_TRAY_ICON"))) {
         Ok(icon) => icon,
         Err(error) => {
             eprintln!("Tray icon is unavailable: {error}");

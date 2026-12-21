@@ -76,11 +76,17 @@ export const RELAUNCH_SOURCE = 'async function relaunch(){await invoke("plugin:p
 // The process plugin restarts from the Tauri main thread, which tears down
 // WebKitGTK synchronously and freezes the app. Route the relaunch through a
 // native command that spawns the next process before this one exits.
-export function patchRelaunch(source) {
-  if (source.split(RELAUNCH_SOURCE).length !== 2) {
+export const RELAUNCH_SOURCES = {
+  cn: RELAUNCH_SOURCE,
+  global: 'async function relaunch(){await invoke$1("plugin:process|restart")}',
+};
+
+export function patchRelaunch(source, region = 'cn') {
+  const anchor = RELAUNCH_SOURCES[region];
+  if (source.split(anchor).length !== 2) {
     throw new Error('Original plugin process relaunch changed; reconcile the restart path before building.');
   }
-  return source.replace(RELAUNCH_SOURCE, 'async function relaunch(){await invoke("restart_app")}');
+  return source.replace(anchor, () => anchor.replace('plugin:process|restart', 'restart_app'));
 }
 
 export const SESSION_RESTORE_SOURCE = 'function cn(e={}){return Z(),P("infoToken")?I||(I=(async()=>{try{const n=P("infoToken");return await Ie(),!le&&n&&P("infoToken")===n&&(le=!0,await de(!0)),e.emitLoginSuccess!==!1&&window.dispatchEvent(new CustomEvent("cat-auth-login-success")),!0}catch(n){return console.error("根据 infoToken 恢复登录态失败:",n),l("auth:session_restore_failed"),o("AUTH","operation_failed",{stage:"session_restore",reason_code:S(n)},"warn"),!1}finally{I=null}})(),I):Promise.resolve(!1)}';
@@ -97,7 +103,7 @@ export function patchSessionRestore(source) {
   return source.replace(SESSION_RESTORE_SOURCE, replacement);
 }
 
-export function patchAbout(source) {
+export function patchAbout(source, region = 'cn') {
   const headings = [...source.matchAll(/<h2 (data-v-[a-f0-9]+)>系统配置<\/h2>/g)];
   if (headings.length !== 1) {
     throw new Error('Original About system section changed; reconcile the Linux build information before building.');
@@ -108,7 +114,9 @@ export function patchAbout(source) {
     throw new Error('Original remote About content changed; reconcile the Linux build information before building.');
   }
   const [remote, computed] = remotes[0];
-  const info = `<h2 ${scope}>Linux 社区移植版</h2><p ${scope}>Wuwa Tappo CN Linux · 非官方移植 ·</p>`;
+  const info = region === 'global'
+    ? `<h2 ${scope}>Wuwa Tappo GLOBAL Linux</h2><p ${scope}>Unofficial community port</p>`
+    : `<h2 ${scope}>Linux 社区移植版</h2><p ${scope}>Wuwa Tappo CN Linux · 非官方移植 ·</p>`;
   const banner = `<section class="about-section" ${scope}>${info}</section>`;
   return source
     .replace(heading, `${info}<h3 ${scope}>Windows 原版系统配置</h3>`)
@@ -160,4 +168,11 @@ export function patchPetCursor(source) {
   // covers the dock padding as well; every element in it resolves to the kind
   // the frontend last commanded, and `auto` until the first command arrives.
   return `${trimmed}\n${PET_CURSOR_MARKER}\nhtml{--wuwa-pet-cursor:auto}\n.pet-dock,.pet-dock *{cursor:var(--wuwa-pet-cursor,auto)}\n`;
+}
+
+// The router resets the native main title on startup and on locale changes.
+export function patchMainTitle(source, productName) {
+  const anchor = 'const t=i18n.global.t("native_window_title"),n=APP_DISPLAY_NAME.trim()||(typeof t=="string"?t.trim():"");if(n)try{await e.setTitle(n)}';
+  if (source.split(anchor).length !== 2) throw new Error('Expected one main window title sync.');
+  return source.replace(anchor, () => anchor.replace('e.setTitle(n)', `e.setTitle(${JSON.stringify(productName)})`));
 }

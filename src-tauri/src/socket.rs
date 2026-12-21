@@ -280,6 +280,9 @@ pub fn native_ws_connect(
     events: Channel<SocketEvent>,
 ) -> Result<(), String> {
     let key = caller_key(&window, &id)?;
+    if cfg!(wuwa_global) {
+        return Err("Native WebSocket is unavailable for GLOBAL".into());
+    }
     let request = request_for(&validate_destination(&url)?, &protocols)?;
     let (sender, receiver) = mpsc::channel(32);
     let (abort, registration) = AbortHandle::new_pair();

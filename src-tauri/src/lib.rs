@@ -80,13 +80,18 @@ pub(crate) fn install_crypto_provider() {
 }
 
 pub fn run() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--build-info")) {
+        println!("{}", env!("WUWA_MARKER"));
+        return;
+    }
+    gtk::glib::set_prgname(Some(env!("WUWA_BINARY")));
     install_crypto_provider();
     // This lock covers direct binary launches and desktop entries that bypass
     // run.sh. Keep the guard alive until the event loop exits.
     let instance_lock = single_instance::SharedLock::new(match single_instance::acquire() {
         Ok(Some(lock)) => lock,
         Ok(None) => {
-            eprintln!("Wuwa Tappo is already running.");
+            eprintln!("Wuwa Tappo is already running. Quit the active CN or GLOBAL instance before switching regions.");
             return;
         }
         Err(error) => {
@@ -104,6 +109,11 @@ pub fn run() {
         .manage(socket::SocketState::default())
         .invoke_handler(handle)
         .setup(|app| {
+            if app.config().identifier != env!("WUWA_IDENTIFIER")
+                || app.package_info().name != env!("WUWA_TITLE")
+            {
+                return Err("Embedded Tauri identity mismatch".into());
+            }
             let handle = app.handle().clone();
             // Start the bounded background log writer before the first
             // startup diagnostic or reset message so nothing is lost to an

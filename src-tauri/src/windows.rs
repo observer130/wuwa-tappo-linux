@@ -152,7 +152,11 @@ fn css_to_logical(app: &AppHandle) -> f64 {
 fn initialize(label: &str) -> Result<String, String> {
     let mut initialization = format!(
         "{}\n{}",
-        include_str!("../../scripts/websocket.js"),
+        if cfg!(wuwa_global) {
+            ""
+        } else {
+            include_str!("../../scripts/websocket.js")
+        },
         include_str!("../../scripts/platform.js")
     );
     if label == "main" && cfg!(debug_assertions) && std::env::args().any(|arg| arg == "--self-test")
@@ -165,7 +169,7 @@ fn initialize(label: &str) -> Result<String, String> {
 /// Login-only enhancement, injected as its own script so a top-level failure
 /// in it cannot take down the shared cookie/WebSocket shims.
 fn login_history_script(label: &str) -> &'static str {
-    if label == "login" {
+    if !cfg!(wuwa_global) && label == "login" {
         include_str!("../../scripts/login-account-history.js")
     } else {
         ""
@@ -572,8 +576,9 @@ fn build_window(
         label,
         WebviewUrl::App(format!("index.html#{route}").into()),
     )
-    .title(if label == "main" {
-        "Wuwa Tappo CN Linux"
+    .data_directory(app.path().app_data_dir().map_err(err)?)
+    .title(if label == "main" || cfg!(wuwa_global) {
+        env!("WUWA_TITLE")
     } else {
         "Wuwa Tappo"
     })
@@ -2029,8 +2034,13 @@ mod tests {
     #[test]
     fn login_account_history_is_injected_only_into_the_login_window() {
         let login = login_history_script("login");
-        assert!(login.contains("wuwatappo-login-accounts"));
-        assert!(login.contains("wuwatappo-login-phones"));
+        if cfg!(wuwa_global) {
+            assert!(login.is_empty());
+            assert!(!initialize("main").unwrap().contains("api-mc-wuwatappo"));
+        } else {
+            assert!(login.contains("wuwatappo-login-accounts"));
+            assert!(login.contains("wuwatappo-login-phones"));
+        }
         // The enhancement is its own script, never part of the shared
         // initialization string: a failure there must not disable cookies or
         // the WebSocket bridge for every window.

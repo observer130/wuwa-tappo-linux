@@ -138,6 +138,9 @@ pub async fn run_network_diagnostics(
     pre_release: bool,
     run_id: String,
 ) -> Result<NetworkDiagnosticsResult, String> {
+    if cfg!(wuwa_global) {
+        return Err("Native diagnostics are unavailable for GLOBAL".into());
+    }
     let api_host = validate_diagnostic_url(&api_base, true)?;
     let assets_host = match assets_host.as_deref() {
         Some(raw) if !raw.trim().is_empty() => Some(validate_diagnostic_url(raw, false)?),
