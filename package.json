@@ -15,6 +15,7 @@
   "scripts": {
     "extract": "node scripts/extract-assets.mjs",
     "inventory": "node scripts/inventory-contract.mjs",
+    "contract:check": "node scripts/verify-contract.mjs",
     "prepare:frontend": "node scripts/prepare-frontend.mjs",
     "scaffold": "node scripts/scaffold-frontend.mjs",
     "icons": "tauri icon frontend/app-icon.png --output src-tauri/icons",

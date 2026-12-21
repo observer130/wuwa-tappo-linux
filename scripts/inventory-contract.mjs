@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -358,6 +359,33 @@ function payloadReads(callback, module) {
   return [...reads].sort();
 }
 
+// Deterministic fingerprint of every regular file below the assets directory:
+// recurse, ignore symlinks and other non-regular entries, sort relative POSIX
+// paths by UTF-16 code unit, then feed `<relative-path>\0<sha256-of-file-bytes>\n`
+// into a single SHA-256. Timestamps, locale, and path separators do not affect it.
+function regularAssetFiles(directory, prefix = '') {
+  const files = [];
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const absolute = path.join(directory, entry.name);
+    if (entry.isDirectory()) files.push(...regularAssetFiles(absolute, relative));
+    else if (entry.isFile()) files.push({ absolute, relative });
+  }
+  return files;
+}
+
+export function assetSha256(directory) {
+  const digest = createHash('sha256');
+  const files = regularAssetFiles(directory).sort((left, right) => (
+    left.relative < right.relative ? -1 : left.relative > right.relative ? 1 : 0
+  ));
+  for (const file of files) {
+    const contentDigest = createHash('sha256').update(fs.readFileSync(file.absolute)).digest('hex');
+    digest.update(`${file.relative}\0${contentDigest}\n`, 'utf8');
+  }
+  return digest.digest('hex');
+}
+
 export function inventoryAssets(assetDirectory) {
   const modules = new Map();
   for (const file of fs.readdirSync(assetDirectory).filter(file => file.endsWith('.js')).sort()) {
@@ -433,7 +461,10 @@ export function inventoryAssets(assetDirectory) {
   const mainModule = metadata.routes.find(route => route.path === '/')?.imports[0];
   return {
     schemaVersion: 1,
-    sourceApplication: { name: metadata.displayName, region: metadata.appRegion, entryModule: metadata.entry.file, version: upstreamLock.version, frontend: 'Vue / Tauri 2' },
+    sourceApplication: {
+      name: metadata.displayName, region: metadata.appRegion, entryModule: metadata.entry.file, version: upstreamLock.version,
+      assetSha256: assetSha256(assetDirectory), frontend: 'Vue / Tauri 2',
+    },
     runtimeConstants: {
       clickCacheEnvironment: metadata.clickCacheEnvironment,
       maxSafeClickCount: Number.MAX_SAFE_INTEGER,

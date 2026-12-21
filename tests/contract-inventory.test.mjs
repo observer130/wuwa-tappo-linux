@@ -17,6 +17,7 @@ test('CN runtime and Windows installer have separate exhaustive inventories', ()
   assert.equal(contract.sourceApplication.entryModule, 'index-xsA2MGQ8.js');
   const lock = JSON.parse(fs.readFileSync(new URL('../upstream-cn.json', import.meta.url), 'utf8'));
   assert.equal(contract.sourceApplication.version, lock.version);
+  assert.match(contract.sourceApplication.assetSha256, /^[0-9a-f]{64}$/);
   assert.ok(!Object.hasOwn(contract.runtimeConstants, 'authCallbackScheme'));
   assert.ok(!contract.commands.some(item => item.name === 'plugin:deep-link|get_current'));
   assert.ok(!contract.events.some(item => item.name === 'deep-link://new-url'));
