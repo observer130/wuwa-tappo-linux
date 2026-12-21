@@ -73,6 +73,15 @@ npm run assets:sync -- --region global --installer /path/to/global-setup.exe
 npm run contract:check:all
 ```
 
+Start at the official [CN download page](https://download-mc-wuwatappo.kurogames-global.com/download/) or [GLOBAL download page](https://download-wutheringwaves-wuwatappo.kurogames-global.com/download/en/). The page configuration and download script lead to a regional activity configuration, resource pointer and manifest. Use `platforms.windows-x86_64`. The two versions can change independently.
+
+| Source | CN | GLOBAL |
+| --- | --- | --- |
+| Activity configuration | [CN API](https://api-mc-wuwatappo.kurogames-global.com/api/common/activity-config) | [GLOBAL API](https://api-wutheringwaves-wuwatappo.kurogames-global.com/api/common/activity-config) |
+| Asset origin | `https://mc-wuwatappo.kurogames-global.com` | `https://wutheringwaves-wuwatappo.kurogames-global.com` |
+| Version pointer | [latest_host.json](https://mc-wuwatappo.kurogames-global.com/app/json-host/latest_host.json) | [latest-global_host.json](https://wutheringwaves-wuwatappo.kurogames-global.com/app/json-host/latest-global_host.json) |
+| Manifest under `/app/version-json/` | `latest.json` | `latest-global.json` |
+
 For a deliberate upstream update, first run `npm run upstream:check -- --region global`. Review the activity configuration, asset origin, version pointer and manifest for that region. Then run `npm run upstream:update -- --region global`. Substitute `cn` for a CN update. Discovery rejects redirects and foreign sources. It records the Tauri signature field without independently verifying the signature. A changed size or digest at the same version stops the update. An unchanged installer may acquire refreshed metadata.
 
 Extraction checks static references, entry region and counter environment before switching the frontend and extraction report. A failed update rolls back that region. If rollback fails, retain the backup named in the error. For a manual inspection, use a separate working directory after verifying the installer.
@@ -85,6 +94,10 @@ node scripts/extract-assets.mjs --installer /path/to/verified-setup.exe \
 ### Review contract changes
 
 `contract:check` runs offline. A missing tree, invalid snapshot or unexplained difference fails the check. Review the source version, asset fingerprint, boot contract, aliases, commands, events, schemas, evidence and dynamic calls. Check the actual call sites before changing native permissions. Installer-only imports do not imply desktop permissions.
+
+Check the GLOBAL installer dialog imports separately from the desktop entry. Only the local GLOBAL main window needs deep-link access. Compare the environment constants in `load_key_press_count`, `save_key_press_count`, `load_cumulative_click_count`, `save_cumulative_click_count`, `load_reset_click_archive` and `reset_local_data` against the [build identity](architecture.md#build-identity). Preserve account keys when comparing schemas and verify manually documented payloads against their callers.
+
+Check the Socket.IO defaults and caller overrides for `wsUrl` and `socketPath`. Verify the transport, Engine.IO version and handshake before changing an endpoint. Test rejection of cross-region hosts, lookalikes, insecure schemes, credentials, unexpected ports, fragments and path aliases at the native bridge boundary. Run the [live tests](#prepare-and-test-with-cargo) to check reconnects.
 
 After reviewing the upstream changes, run `npm run inventory -- --region "$region"` to regenerate just that snapshot. Review the diff for private data, update implementation and tests, then rerun the checks. The asset digest hashes regular files in UTF-16 path order using relative POSIX paths, a NUL separator, the file's hex SHA-256 and a newline per record. Symlinks are excluded from the source fingerprint and rejected in staging.
 
@@ -166,6 +179,14 @@ tar -xzf "$pair/$global" -C "$stage"
 ```
 
 Check each extracted folder for its own binary, lock, scripts, icon, license, both READMEs and English guides. In an isolated desktop profile, run each `./run.sh` in turn. Check the title, tray, restart, close without a tray, mutual exclusion, language and callback registration. Verify the [service limitations](troubleshooting.md#global-verification) against the claims in the release notes.
+
+### Desktop regression checks
+
+- Test GLOBAL callbacks on cold start, with a hidden main window and during listener registration. Check cancellation, stale state, duplicate delivery, restart and malformed input. Verify log redaction without recording callback contents.
+- Check [language selection](architecture.md#global-language-selection) across restarts, reused windows and tray submenus. Check long translations and font coverage.
+- Verify that an existing CN profile retains shortcuts and per-account counters after an upgrade. Use an isolated copy for write tests.
+- Check positioning and XShape click-through at fractional scales and across displays. Test F7, F8 and F9 without focus, then verify keyboard, mouse and controller counts.
+- Test sign-in, session renewal, room creation, joining and reconnection separately from transport checks. Record only redacted results.
 
 ### Publish
 

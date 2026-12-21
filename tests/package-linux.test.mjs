@@ -193,7 +193,7 @@ test('paired packaging isolates attempts and rejects stale versions or a failed 
   await write('src-tauri/Cargo.toml', '[package]\n' + manifest);
   await write('src-tauri/Cargo.lock', '[[package]]\n' + manifest);
   await write('docs/private.txt', 'must stay local');
-  await write('docs/GLOBAL_PORT.md', 'maintainer notes');
+  await write('docs/maintainer-only.md', 'maintainer notes');
   const dist = path.join(dir, 'dist');
   await mkdir(dist);
   await write(`dist/${name}.tar.gz`, 'previous release');
@@ -208,7 +208,7 @@ test('paired packaging isolates attempts and rejects stale versions or a failed 
     const listing = spawnSync('tar', ['-tzf', archive], { cwd: output, encoding: 'utf8' });
     assert.equal(listing.status, 0);
     assert.match(listing.stdout, /README\.zh-CN\.md/);
-    assert.doesNotMatch(listing.stdout, /private\.txt|GLOBAL_PORT/);
+    assert.doesNotMatch(listing.stdout, /private\.txt|maintainer-only/);
   }
   const before = await readdir(dist);
   await write('src-tauri/tauri.conf.json', JSON.stringify({ version: '0.0.0-2' }));

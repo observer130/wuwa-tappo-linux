@@ -44,7 +44,21 @@ Auxiliary windows are created on demand, hidden on close and reused. Transparent
 
 ## Sign-in and sessions
 
+### GLOBAL language selection
+
+| UI | Internal value | Dictionary key | Login SDK |
+| --- | --- | --- | --- |
+| English, French, German, Spanish, Thai | `en fr de es th` | Same | Same |
+| Traditional Chinese | `tw` | `tw` | `zh-Hant` |
+| Japanese | `jp` | `jp` | `ja` |
+| Korean | `kr` | `kr` | `ko` |
+| Portuguese | `pt` | `pt_br` | `pt-BR` |
+
+Selection starts with `wuwatappo-locale`, then the language cookie, browser preferences and English. Taiwanese, Hong Kong and Hant language tags select Traditional Chinese. The [dictionary index](https://wutheringwaves-wuwatappo.kurogames-global.com/app/json-host/dict_host.json) can list additional keys. The upstream selector defines the supported UI languages.
+
 ### GLOBAL browser callbacks
+
+The official [login page](https://login-wutheringwaves-wuwatappo.kurogames-global.com/login/) receives state, scheme and language. The return route is `wuwa-buddy://auth/callback`. Keep query encoding intact. The GLOBAL browser flow sends `is_domestic=0` to `api/auth/player/query` and `api/auth/login`. The official frontend owns both HTTP requests.
 
 The hidden desktop entry passes one URL directly to the GLOBAL executable with `--auth-callback`. The receiver validates the exact scheme, host, path, query fields, encoding and length before delivery. Cold startup passes the instance lock to a child without the URL in its arguments. Warm startup uses a Unix socket in a private directory beside the lock. Both peers check kernel credentials and the executable's device and inode through `/proc`. CN has no receiver.
 
