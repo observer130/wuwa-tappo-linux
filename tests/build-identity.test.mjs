@@ -60,10 +60,11 @@ test('side-by-side menu install, launch and uninstall keep desktop files and use
   await mkdir(tools);
   for (const [name, body] of Object.entries({
     getent: 'if [ "$1" = passwd ]; then echo "fixture:x:1000:1000::${HOME}:/bin/sh"; else echo "input:x:99:fixture"; fi',
+    'xdg-mime': 'echo "${HANDLER:-wuwa-tappo-global-auth.desktop}"',
     id: 'echo "fixture input"', 'update-desktop-database': 'exit 0', sudo: 'exit 93',
   })) await writeFile(path.join(tools, name), '#!/bin/sh\n' + body, { mode: 0o755 });
   const env = { ...process.env, PATH: tools + ':' + process.env.PATH, HOME: home, USER: 'fixture',
-    SUDO_USER: '', XDG_RUNTIME_DIR: home };
+    SUDO_USER: '', XDG_DATA_HOME: path.join(home, '.local/share'), XDG_RUNTIME_DIR: home };
   for (const script of ['run.sh', 'install.sh']) await copyFile(script, path.join(home, script));
   const run = (...args) => {
     const result = spawnSync('bash', args, { cwd: home, env, encoding: 'utf8' });
@@ -91,10 +92,24 @@ test('side-by-side menu install, launch and uninstall keep desktop files and use
     assert.equal(await readFile(icon(region), 'utf8'), region);
     assert.equal(run('run.sh', '--region', region).trim(), region);
   }
+  const auth = path.join(home, '.local/share/applications/wuwa-tappo-global-auth.desktop');
+  const registration = await readFile(auth, 'utf8');
+  assert.ok(registration.includes('wuwatappo-global-linux" --auth-callback %u'));
+  assert.ok(!registration.includes('run.sh'));
+  run('install.sh', '--region', 'global', '--unregister-callback');
+  await assert.rejects(readFile(auth), /ENOENT/);
+  env.HANDLER = 'someone-else.desktop';
+  const conflict = spawnSync('bash', ['install.sh', '--region', 'global', '--register-callback'], { cwd: home, env });
+  assert.equal(conflict.status, 1);
+  await assert.rejects(readFile(auth), /ENOENT/);
+  delete env.HANDLER;
+  run('install.sh', '--region', 'global', '--register-callback');
+  assert.equal(await readFile(auth, 'utf8'), registration);
   const cn = await readFile(desktop('cn'), 'utf8');
   run('install.sh', '--region', 'global', '--uninstall');
   assert.equal(await readFile(desktop('cn'), 'utf8'), cn);
   assert.equal(await readFile(icon('cn'), 'utf8'), 'cn');
+  await assert.rejects(readFile(auth), /ENOENT/);
   await assert.rejects(readFile(desktop('global')), /ENOENT/);
   await assert.rejects(readFile(icon('global')), /ENOENT/);
 });

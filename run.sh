@@ -9,8 +9,10 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The package step fixes this value. A source checkout can select either build.
 REGION=source
+REGION_ARGS=""
 if [[ "$REGION" == source ]]; then
   REGION=cn
+  REGION_ARGS=" --region global"
   if [[ "${1:-}" == --region ]]; then REGION="${2:?missing region}"; shift 2; fi
 fi
 case "$REGION" in
@@ -27,6 +29,10 @@ fi
 if [[ ! -x "$BIN" ]]; then
   echo "wuwa-tappo: binary not found. Download a release, or build with 'npm run build -- --region $REGION'." >&2
   exit 1
+fi
+
+if [[ "$REGION" == global && "$(xdg-mime query default x-scheme-handler/wuwa-buddy 2>/dev/null || true)" != wuwa-tappo-global-auth.desktop ]]; then
+  echo "GLOBAL browser login needs ./install.sh$REGION_ARGS --register-callback (check desktop defaults)." >&2
 fi
 
 export GDK_BACKEND=x11
