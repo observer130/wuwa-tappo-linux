@@ -122,12 +122,34 @@ Never remove a lock file while an instance is running. The kernel releases the l
 
 ## Upgrades and resets
 
-In-app upgrades require a clean regional tarball installation. Debug builds, source targets, root and system deb installations do not self-update. Windows NSIS and maintenance notices are independent of Linux releases. For deb installations use your package manager.
+### No update appears
 
-1. From the extracted directory run `ls -ld . .. bin docs assets`, `ls -la` and `df -h . "${TMPDIR:-/tmp}"`. The directories must belong to you, with no group or other write access. The parent must allow creating and exchanging directories. Keep room for the compressed package and the extracted tree alongside the current installation. Move unrelated files elsewhere. Links, missing files, mixed packages and filesystems without atomic exchange are unsupported.
-2. Check connectivity to `api.github.com` and `release-assets.githubusercontent.com`. Wait before retrying a rate-limited check. Only a newer stable Linux release for the same region is eligible. Missing or invalid signatures, modified notes, an incorrect digest and incompatible binaries stop the update. Never bypass verification.
-3. After a successful update, verify the new version and your profile before removing its sibling `.wuwa-backup-*` directory. Do not run the backup uninstaller. If the new main WebView fails to report within 30 seconds the updater attempts to exchange the old folder back. After an interruption, quit all instances, inspect the installation and any `.wuwa-update-*` or `.wuwa-backup-*` siblings with the regional binary's `--build-info`, and restore the known good folder to the original path. Preserve both copies until verified.
-4. For a manual upgrade, quit, extract the matching new package into a clean directory and refresh your menu entries. If the loader reports `GLIBC_2.39 not found`, use a newer distribution or [build locally](building.md).
+Open **Settings** and select **Check for Updates**. Compare your Linux version with the [latest stable release](https://github.com/observer130/wuwa-tappo-linux/releases/latest), including the revision after the hyphen. The CN and GLOBAL upstream versions can differ from the Linux version. A Windows maintenance notice does not indicate a Linux update.
+
+Debug builds, source targets, root sessions and system deb installations do not self-update. An ineligible installation may report that it is up to date. Use your package manager for deb installations. For older tarballs without update support, follow the [manual upgrade steps](../README.md#manual-upgrade).
+
+### Check or installation fails
+
+- **Network or verification failure.** Check connectivity to `api.github.com` and `release-assets.githubusercontent.com`. Wait before retrying a rate-limited check. Missing signatures, edited release notes, a mismatched digest or a missing regional archive prevent installation. Never bypass verification.
+- **Directory or disk error.** Run the following commands from the extracted folder. The installation, parent and package subdirectories must belong to your user and deny group and other write access. The parent must support creating folders and atomic directory exchange. Keep room for the download in temporary storage and for a second extracted copy beside the installation.
+
+```bash
+ls -ld . .. bin docs assets
+ls -la
+df -h . "${TMPDIR:-/tmp}"
+```
+
+Move unrelated files outside the installation. If package files are missing or replaced by links, use a fresh extraction. If the loader reports `GLIBC_2.39 not found`, use a newer distribution or [build locally](building.md).
+
+### Recover after an interrupted update
+
+If the new main window fails to report readiness within 30 seconds, the updater attempts to restore the old folder. If the app still fails to start, keep both copies until you have verified recovery.
+
+1. Quit all instances, including any hidden in the tray. In the installation's parent directory run `ls -la` to find hidden `.wuwa-backup-*` and `.wuwa-update-*` folders.
+2. Check the version and region of known, trusted copies. From each folder run `./bin/wuwatappo-linux --build-info` for CN or `./bin/wuwatappo-global-linux --build-info` for GLOBAL. An interrupted staging folder may be incomplete.
+3. Move the failed installation aside, restore the known good folder to the original path and run `./run.sh`. Confirm the app starts and your profile is intact. Do not run the backup uninstaller or reset your profile to fix a failed upgrade.
+
+### Reset personal data
 
 A reset through Settings clears cached WebKit data and shortcuts on restart. Interrupted resets resume on launch and pause counter writes until recovery finishes. If recovery fails, check free space, directory ownership and the counter file. It contains the pre-reset archive.
 
