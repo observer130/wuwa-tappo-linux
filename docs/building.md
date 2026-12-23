@@ -192,6 +192,14 @@ Check each extracted folder for its own binary, lock, scripts, icon, license, bo
 
 Keep the Linux version synchronized in one release commit. The upstream versions may differ. Prepare `dist/RELEASE_NOTES-v<version>.md` with Chinese and English sections, the two upstream versions, region labels and exact download names. Stop if either package fails validation. After review and the release merges, use one annotated tag on the main release commit. Only the two tarballs go to GitHub.
 
+Sign the final release notes after verifying the pair, before tagging or publishing. Run the command from the checkout containing the matching Linux version. The signer verifies both local checksums, then appends two hidden Ed25519 signatures to the notes. Each binds the exact filename, byte length, SHA-256 and normalized bilingual notes. Do not change the notes, tag or archives afterwards. To correct notes before publication, remove both signature comments, review and sign again.
+
+```bash
+node scripts/sign-update.mjs sign "$pair"
+```
+
+The signing host needs the matching owner-only PKCS#8 key at `$XDG_CONFIG_HOME/wuwa-tappo-linux/release-ed25519.pem` (default `~/.config/wuwa-tappo-linux/release-ed25519.pem`). Keep an encrypted offline backup. Builds embed only the raw Base64 public key from `src-tauri/update.pub`. The `generate` subcommand is for initial provisioning only and refuses to overwrite existing keys. A replacement key cannot authorize updates on installations that trust the old key. Stop publication if verification or signing fails.
+
 ```bash
 gh release create "v$version" "$pair/$cn" "$pair/$global" --verify-tag \
   --title "v$version" --notes-file "dist/RELEASE_NOTES-v$version.md"

@@ -49,6 +49,10 @@ Right-click the pet or tray icon to open Settings or adjust the pet's size and o
 
 **You can upgrade without uninstalling the old version.** The new version automatically reuses the sign-in state, settings and click counts stored in your user data directory for the same region.
 
+For a clean, user-owned tarball installation, the app checks GitHub Releases when online. Confirm the update to download the signed package for your region, verify it, replace the application and restart. The installation path stays the same. The previous directory remains next to it as a hidden `.wuwa-backup-*` folder. See [upgrade requirements and recovery](docs/troubleshooting.md#upgrades-and-resets).
+
+For a manual upgrade, including the first upgrade from a build without this feature, follow these steps.
+
 1. If the app starts automatically at login, turn that option off in the old version's settings, then quit the app.
 2. Download the new archive for the same region and extract it into a new folder.
 3. In the new folder, run `./install.sh` to update the menu entry, then run `./run.sh` to start the new version. The GLOBAL installer also tries to register the browser sign-in callback again.

@@ -1656,6 +1656,8 @@ pub(crate) fn report_webview_metrics(
     {
         return Err("Invalid webview metrics".into());
     }
+    // The main WebView has loaded and its native bridge is responding.
+    crate::updater::ready();
     // Publishing the reported scale and the derived geometry DPR in
     // one snapshot keeps input-thread reads internally consistent.
     let changed = state.publish_webview_scale(metrics.device_pixel_ratio);

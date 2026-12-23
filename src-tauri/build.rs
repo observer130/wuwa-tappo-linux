@@ -22,7 +22,10 @@ fn main() {
         }
         println!("{line}");
     }
-    let mut attrs = tauri_build::Attributes::new();
+    let mut attrs = tauri_build::Attributes::new().plugin(
+        "updater",
+        tauri_build::InlinedPlugin::new().commands(&["download", "install"]),
+    );
     if env::var("WUWA_REGION").as_deref() == Ok("global") {
         println!("cargo:rustc-cfg=wuwa_global");
         attrs = attrs.plugin(

@@ -28,3 +28,6 @@
 *.p12
 *.p8
 .DS_Store
+
+# Local release signing key
+release-ed25519.pem
