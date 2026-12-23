@@ -19,6 +19,10 @@ sudo dnf install webkit2gtk4.1 gtk3 libsoup3 libxkbcommon libappindicator-gtk3 x
 
 Release builds made on Ubuntu 24.04 require glibc 2.39 or newer. On older distributions, build locally against the installed libraries. See [input permissions](troubleshooting.md#input-and-shortcuts) before running the installer.
 
+## Updating an installation
+
+For a regional release tarball, follow the [in-app update instructions](../README.md#in-app-updates). For a source build, update the checkout and repeat [the build steps](#build-one-region) for the same region. For an installed deb, install the rebuilt package through your package manager. The upstream lock commands below maintain the embedded Windows assets and do not upgrade an installed Linux app.
+
 ## Build dependencies
 
 Use Node.js 20 or newer with npm, Rust 1.97.1 as pinned in `rust-toolchain.toml`, Cargo, Clippy, rustfmt, 7-Zip (`7zz` or `7z`), GNU tar and `sha256sum`. Check the installed Node and Rust versions even when using distribution packages.

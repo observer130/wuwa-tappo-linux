@@ -47,16 +47,15 @@ Right-click the pet or tray icon to open Settings or adjust the pet's size and o
 
 ### Upgrade and uninstall
 
+#### In-app updates
+
 **You can upgrade without uninstalling the old version.** The new version automatically reuses the sign-in state, settings and click counts stored in your user data directory for the same region.
 
-For a clean, user-owned tarball installation, the app checks GitHub Releases when online. Confirm the update to download the signed package for your region, verify it, replace the application and restart. The installation path stays the same. The previous directory remains next to it as a hidden `.wuwa-backup-*` folder. See [upgrade requirements and recovery](docs/troubleshooting.md#upgrades-and-resets).
+1. Wait for the automatic update prompt while online, or open **Settings** and click **Check for Updates**.
+2. Review the version and release notes, then confirm. The app downloads the latest stable GitHub release for your region, verifies its signature and SHA-256, extracts it and restarts in place. You can leave autostart enabled and skip rerunning `install.sh`.
+3. Check your settings and click counts after restart. You can then delete the hidden `.wuwa-backup-*` folder beside the installation. See [update errors and recovery](docs/troubleshooting.md#upgrades-and-resets) if startup fails.
 
-For a manual upgrade, including the first upgrade from a build without this feature, follow these steps.
-
-1. If the app starts automatically at login, turn that option off in the old version's settings, then quit the app.
-2. Download the new archive for the same region and extract it into a new folder.
-3. In the new folder, run `./install.sh` to update the menu entry, then run `./run.sh` to start the new version. The GLOBAL installer also tries to register the browser sign-in callback again.
-4. Once the new version works, re-enable startup at login if you want it, then delete the old folder. Do not run the old uninstaller, as it could remove the new version's menu entry.
+#### Uninstall
 
 **To uninstall**, disable startup at login and quit the app. Run `./install.sh --uninstall` in the current installation folder, then delete the extracted folder.
 
