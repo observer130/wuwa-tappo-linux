@@ -181,6 +181,26 @@ pub(crate) fn request_restart(app: &AppHandle) -> Result<(), String> {
     }
 }
 
+/// Reserve the same terminal transition as restart without holding a mutex
+/// while the new app initializes. Keep the parent alive for rollback.
+pub(crate) fn restart_for_update(
+    app: &AppHandle,
+    launch: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let lifecycle = app.state::<Lifecycle>();
+    if begin_restart(&mut lifecycle.phase()) == RequestResult::Ignore {
+        return Err("Application is already exiting".into());
+    }
+    if let Err(error) = launch() {
+        abort_restart(&mut lifecycle.phase());
+        return Err(error);
+    }
+    finish_restart(&mut lifecycle.phase());
+    windows::hide_windows(app);
+    schedule_forced_exit(app);
+    Ok(())
+}
+
 fn schedule_forced_exit(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {

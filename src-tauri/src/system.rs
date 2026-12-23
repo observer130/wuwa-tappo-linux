@@ -250,15 +250,6 @@ pub(crate) fn get_boot_diagnostics(
     Ok(boot_diagnostics(app))
 }
 
-// The Linux rebuild has no signed updater; the UI falls back to "latest".
-pub(crate) fn check_app_update(
-    _app: &AppHandle,
-    _label: &str,
-    _args: &Value,
-) -> Result<Value, String> {
-    Ok(Value::Null)
-}
-
 pub(crate) fn is_devtools_hotkeys_build(
     _app: &AppHandle,
     _label: &str,
