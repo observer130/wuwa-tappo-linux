@@ -624,7 +624,10 @@ fn build_window(
     .map_err(err)?;
     if label == "panel" {
         window
-            .set_min_size(Some(LogicalSize::new(1100. * css_scale, 760. * css_scale)))
+            .set_min_size(Some(LogicalSize::new(
+                PANEL_EXPANDED_WIDTH * css_scale,
+                PANEL_MIN_HEIGHT * css_scale,
+            )))
             .map_err(err)?;
     }
     if label == "login" {
@@ -721,9 +724,20 @@ fn show_aux(
         None => build_window(app, label, route, size, true)?,
     };
     window.show().map_err(err)?;
-    // A reused auxiliary window may carry a content-fit size (login), so
-    // center it for its current size; a fresh one is still at `size`.
-    center_on_main(app, &window, center_size_for_show(existed, size))?;
+    // Both frontends reset the sidebar on open. The expanded snapshot
+    // reaches the panel after this call, so anticipate its pending resize.
+    let state = app.state::<WindowState>();
+    let collapsed_panel =
+        if existed && label == "panel" && *state.panel_collapsed.lock().map_err(err)? {
+            Some((window.inner_size().map_err(err)?, webview_scale(app)))
+        } else {
+            None
+        };
+    center_on_main(
+        app,
+        &window,
+        center_size_for_show(existed, size, collapsed_panel),
+    )?;
     window.set_focus().map_err(err)?;
     refresh_geometry(app, label)?;
     Ok((window, existed))
@@ -745,11 +759,17 @@ fn centered_work_area_position(
 
 /// Size to pass to `center_on_main` when showing an auxiliary window.
 ///
-/// A fresh window still has the configured `size`; a reused one may have been
-/// fitted to its content (login) or collapsed (panel), so `None` makes the
-/// caller read the window's actual outer size instead of the default.
-fn center_size_for_show(existed: bool, size: (f64, f64)) -> Option<(f64, f64)> {
-    (!existed).then_some(size)
+/// Without a pending resize, reused windows keep their actual outer size
+/// (including content-fitted login cards). Fresh windows use the configured size.
+fn center_size_for_show(
+    existed: bool,
+    size: (f64, f64),
+    collapsed_panel: Option<(PhysicalSize<u32>, f64)>,
+) -> Option<(f64, f64)> {
+    if !existed {
+        return Some(size);
+    }
+    collapsed_panel.map(|(current, dpr)| panel_size_after_toggle(current, dpr, false))
 }
 
 fn center_on_main(
@@ -1199,7 +1219,12 @@ pub(crate) fn open_panel_window(
     if !["bag", "atlas", "exchange", "room", "setting"].contains(&tab) {
         return Err("Unknown panel tab".into());
     }
-    let (w, existed) = show_aux(app, "panel", &format!("/panel?tab={tab}"), (1100., 760.))?;
+    let (w, existed) = show_aux(
+        app,
+        "panel",
+        &format!("/panel?tab={tab}"),
+        (PANEL_EXPANDED_WIDTH, PANEL_MIN_HEIGHT),
+    )?;
     if existed {
         w.emit("panel-open-tab", tab).map_err(err)?;
     }
@@ -1376,6 +1401,21 @@ pub(crate) fn raise_panel_window_above_pets(
     Ok(Value::Null)
 }
 
+const PANEL_EXPANDED_WIDTH: f64 = 1100.;
+const PANEL_COLLAPSED_WIDTH: f64 = 958.;
+const PANEL_MIN_HEIGHT: f64 = 760.;
+
+fn panel_size_after_toggle(size: PhysicalSize<u32>, dpr: f64, collapsed: bool) -> (f64, f64) {
+    let delta = PANEL_EXPANDED_WIDTH - PANEL_COLLAPSED_WIDTH;
+    let width = size.width as f64 / dpr;
+    let width = if collapsed {
+        (width - delta).max(PANEL_COLLAPSED_WIDTH)
+    } else {
+        (width + delta).max(PANEL_EXPANDED_WIDTH)
+    };
+    (width, (size.height as f64 / dpr).max(PANEL_MIN_HEIGHT))
+}
+
 pub(crate) fn set_panel_window_collapsed(
     app: &AppHandle,
     _label: &str,
@@ -1392,19 +1432,20 @@ pub(crate) fn set_panel_window_collapsed(
     if *previous != collapsed {
         let dpr = webview_scale(app);
         let size = w.inner_size().map_err(err)?;
-        let css_width = size.width as f64 / dpr;
-        let css_height = size.height as f64 / dpr;
-        let min_width = if collapsed { 958. } else { 1100. };
-        let min_height = 760.;
+        let (width, height) = panel_size_after_toggle(size, dpr, collapsed);
+        let min_width = if collapsed {
+            PANEL_COLLAPSED_WIDTH
+        } else {
+            PANEL_EXPANDED_WIDTH
+        };
         w.set_min_size(Some(PhysicalSize::new(
             (min_width * dpr).round() as u32,
-            (min_height * dpr).round() as u32,
+            (PANEL_MIN_HEIGHT * dpr).round() as u32,
         )))
         .map_err(err)?;
-        let width = (css_width + if collapsed { -142. } else { 142. }).max(min_width);
         w.set_size(PhysicalSize::new(
             (width * dpr).round() as u32,
-            (css_height.max(min_height) * dpr).round() as u32,
+            (height * dpr).round() as u32,
         ))
         .map_err(err)?;
         *previous = collapsed;
@@ -2098,13 +2139,43 @@ mod tests {
     #[test]
     fn reused_auxiliary_windows_center_for_their_current_size() {
         // Fresh windows use the configured CSS size; reused windows report
-        // their actual outer size because login may have been content-fitted
-        // and panel may be collapsed.
+        // their actual outer size when login has been content-fitted.
         assert_eq!(
-            center_size_for_show(false, (600., 660.)),
+            center_size_for_show(false, (600., 660.), None),
             Some((600., 660.))
         );
-        assert_eq!(center_size_for_show(true, (600., 660.)), None);
+        assert_eq!(center_size_for_show(true, (600., 660.), None), None);
+    }
+
+    #[test]
+    fn reopened_panel_centers_for_the_expanded_sidebar() {
+        for (dpr, expanded, collapsed, expected) in [
+            (1., (1100, 760), (958, 760), (90, 132)),
+            (1.5, (1650, 1140), (1437, 1140), (135, 198)),
+            (1.5, (1800, 1200), (1587, 1200), (60, 168)),
+        ] {
+            let physical =
+                |(w, h): (f64, f64)| ((w * dpr).round() as u32, (h * dpr).round() as u32);
+            assert_eq!(
+                physical(panel_size_after_toggle(
+                    PhysicalSize::from(expanded),
+                    dpr,
+                    true
+                )),
+                collapsed
+            );
+            let panel = Some((PhysicalSize::from(collapsed), dpr));
+            let target = physical(center_size_for_show(true, (1100., 760.), panel).unwrap());
+            assert_eq!(target, expanded);
+            assert_eq!(
+                centered_work_area_position(
+                    (0., 0.),
+                    (1280. * dpr, 1024. * dpr),
+                    (target.0 as f64, target.1 as f64)
+                ),
+                PhysicalPosition::from(expected)
+            );
+        }
     }
 
     #[test]

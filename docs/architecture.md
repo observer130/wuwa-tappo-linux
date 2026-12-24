@@ -40,7 +40,7 @@ Contract tests compare both snapshots and locks with the registry. They check un
 | `login` | Content-sized card, centered after applying updated minimum and maximum constraints |
 | `about`, `oss-notice`, `update`, `toast` | Centered on the main window's monitor |
 
-Auxiliary windows are created on demand, hidden on close and reused. Reused windows are centered for their actual outer size, which the login window may already have fitted to its content and the panel may have collapsed. Transparent surfaces preserve the frontend's rounded corners. GTK must keep the login window resizable for programmatic size changes. The equal minimum and maximum sizes keep the card fixed for the user. `login_window_ready` precedes `login-modal-open`.
+Auxiliary windows are created on demand, hidden on close and reused. Reused windows are centered using their actual outer size, including content-fitted login cards. Both frontends expand the sidebar when reopening the panel, so the host centers a collapsed panel using its upcoming expanded width and preserves any user resizing. Transparent surfaces preserve the frontend's rounded corners. GTK must keep the login window resizable for programmatic size changes. The equal minimum and maximum sizes keep the card fixed for the user. `login_window_ready` precedes `login-modal-open`.
 
 ## Sign-in and sessions
 
