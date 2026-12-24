@@ -723,7 +723,7 @@ fn show_aux(
     window.show().map_err(err)?;
     // A reused auxiliary window may carry a content-fit size (login), so
     // center it for its current size; a fresh one is still at `size`.
-    center_on_main(app, &window, existed.then_some(size))?;
+    center_on_main(app, &window, center_size_for_show(existed, size))?;
     window.set_focus().map_err(err)?;
     refresh_geometry(app, label)?;
     Ok((window, existed))
@@ -741,6 +741,15 @@ fn centered_work_area_position(
         (origin.0 + (work_size.0 - physical.0) / 2.).round() as i32,
         (origin.1 + (work_size.1 - physical.1) / 2.).round() as i32,
     )
+}
+
+/// Size to pass to `center_on_main` when showing an auxiliary window.
+///
+/// A fresh window still has the configured `size`; a reused one may have been
+/// fitted to its content (login) or collapsed (panel), so `None` makes the
+/// caller read the window's actual outer size instead of the default.
+fn center_size_for_show(existed: bool, size: (f64, f64)) -> Option<(f64, f64)> {
+    (!existed).then_some(size)
 }
 
 fn center_on_main(
@@ -2071,11 +2080,31 @@ mod tests {
             centered_work_area_position(origin, work, (899., 918.)),
             PhysicalPosition::new(831, 299)
         );
+        // A reused login window has been fitted to 500x458 CSS (750x687
+        // physical). Centering it for the 600x660 CSS default (900x990
+        // physical) leaves it 75 physical pixels left and 151 above its
+        // actual center.
+        assert_eq!(
+            centered_work_area_position(origin, work, (750., 687.)),
+            PhysicalPosition::new(905, 414)
+        );
         // Odd differences round half away from zero, not toward the origin.
         assert_eq!(
             centered_work_area_position((0., 0.), (101., 101.), (50., 50.)),
             PhysicalPosition::new(26, 26)
         );
+    }
+
+    #[test]
+    fn reused_auxiliary_windows_center_for_their_current_size() {
+        // Fresh windows use the configured CSS size; reused windows report
+        // their actual outer size because login may have been content-fitted
+        // and panel may be collapsed.
+        assert_eq!(
+            center_size_for_show(false, (600., 660.)),
+            Some((600., 660.))
+        );
+        assert_eq!(center_size_for_show(true, (600., 660.)), None);
     }
 
     #[test]
