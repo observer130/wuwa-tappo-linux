@@ -1782,24 +1782,51 @@ pub(crate) fn set_main_skip_taskbar(
     Ok(Value::Null)
 }
 
+// Tao also emits Resized on moves under X11. Only a new, valid size
+// should trigger another move, otherwise centering can feed back on itself.
+fn toast_size_changed(last: &mut Option<PhysicalSize<u32>>, size: PhysicalSize<u32>) -> bool {
+    size.width > 0 && size.height > 0 && last.replace(size) != Some(size)
+}
+
 pub(crate) fn show_toast_overlay(
     app: &AppHandle,
     _label: &str,
     _args: &Value,
 ) -> Result<Value, String> {
-    // A new toast window is still hidden here. Show it before making
-    // it click-through: tao unwraps the GDK window, which is absent
-    // until the window has been realized.
-    let w = if let Some(w) = app.get_webview_window("toast") {
+    const SIZE: (f64, f64) = (620., 160.);
+    let existing = app.get_webview_window("toast");
+    let existed = existing.is_some();
+    let w = if let Some(w) = existing {
         w
     } else {
-        build_window(app, "toast", "/toast", (620., 160.), false)?
+        let w = build_window(app, "toast", "/toast", SIZE, false)?;
+        // GTK may enlarge the toast after show. The first configure event
+        // supplies the actual physical size and populates Tao's geometry cache.
+        let app = app.clone();
+        let last = Mutex::new(None);
+        w.on_window_event(move |event| {
+            let tauri::WindowEvent::Resized(size) = event else {
+                return;
+            };
+            let changed = last
+                .lock()
+                .is_ok_and(|mut last| toast_size_changed(&mut last, *size));
+            if !changed {
+                return;
+            }
+            if let Some(toast) = app.get_webview_window("toast") {
+                if let Err(error) = center_on_main(&app, &toast, None) {
+                    eprintln!("Could not center toast: {error}");
+                }
+            }
+        });
+        w
     };
     // Realize the window before making it click-through: tao unwraps
     // the GDK window, which is absent while the window is still hidden.
     w.show().map_err(err)?;
     w.set_ignore_cursor_events(true).map_err(err)?;
-    center_on_main(app, &w, Some((620., 160.)))?;
+    center_on_main(app, &w, center_size_for_show(existed, SIZE, None))?;
     Ok(Value::Null)
 }
 
@@ -2145,6 +2172,18 @@ mod tests {
             Some((600., 660.))
         );
         assert_eq!(center_size_for_show(true, (600., 660.), None), None);
+    }
+
+    #[test]
+    fn toast_reacts_to_gtk_size_changes_but_not_move_notifications() {
+        let mut last = None;
+        assert!(!toast_size_changed(&mut last, PhysicalSize::new(0, 0)));
+        for (width, height) in [(620, 160), (620, 200), (930, 240), (1240, 400)] {
+            let size = PhysicalSize::new(width, height);
+            assert!(toast_size_changed(&mut last, size));
+            assert!(!toast_size_changed(&mut last, size));
+        }
+        assert_eq!(center_size_for_show(true, (620., 160.), None), None);
     }
 
     #[test]
