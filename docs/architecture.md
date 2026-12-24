@@ -38,7 +38,8 @@ Contract tests compare both snapshots and locks with the registry. They check un
 | `main` | Transparent, borderless, always on top, initially click-through |
 | `panel` | Minimum 1100 × 760, or 958 pixels wide with the sidebar collapsed |
 | `login` | Content-sized card, centered after applying updated minimum and maximum constraints |
-| `about`, `oss-notice`, `update`, `toast` | Centered on the main window's monitor |
+| `about`, `oss-notice`, `update` | Centered on the main window's monitor |
+| `toast` | Centered on show and recentered when GTK reports a different physical size, including a larger initial height |
 
 Auxiliary windows are created on demand, hidden on close and reused. Reused windows are centered using their actual outer size, including content-fitted login cards. Both frontends expand the sidebar when reopening the panel, so the host centers a collapsed panel using its upcoming expanded width and preserves any user resizing. Transparent surfaces preserve the frontend's rounded corners. GTK must keep the login window resizable for programmatic size changes. The equal minimum and maximum sizes keep the card fixed for the user. `login_window_ready` precedes `login-modal-open`.
 
