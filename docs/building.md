@@ -194,7 +194,7 @@ Check each extracted folder for its own binary, lock, scripts, icon, license, bo
 
 ### Publish
 
-Keep the Linux version synchronized in one release commit. The upstream versions may differ. Prepare `dist/RELEASE_NOTES-v<version>.md` with Chinese and English sections, the two upstream versions, region labels and exact download names. Stop if either package fails validation. After review and the release merges, use one annotated tag on the main release commit. Only the two tarballs go to GitHub.
+Keep the Linux version synchronized in one release commit. The upstream versions may differ. Prepare `dist/RELEASE_NOTES-v<version>.md` with Chinese and English sections, the two upstream versions, exact download names, and region labels only on CN- or GLOBAL-specific items (unlabelled items apply to both). Stop if either package fails validation. After review and the release merges, use one annotated tag on the main release commit. Only the two tarballs go to GitHub.
 
 Sign the final release notes after verifying the pair, before tagging or publishing. Run the command from the checkout containing the matching Linux version. The signer verifies both local checksums, then appends two hidden Ed25519 signatures to the notes. Each binds the exact filename, byte length, SHA-256 and normalized bilingual notes. Do not change the notes, tag or archives afterwards. To correct notes before publication, remove both signature comments, review and sign again.
 
