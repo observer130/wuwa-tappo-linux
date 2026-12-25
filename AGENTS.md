@@ -55,7 +55,7 @@ Never delete tests, weaken assertions or skip contract checks to make validation
 ### Release notes
 
 - Use the GitHub release title for the version. Omit an H1. Match the tag, title and notes filename exactly.
-- Provide linked Chinese and English sections in the same body. Include both upstream versions and label every item CN, GLOBAL or both.
+- Provide linked Chinese and English sections in the same body. Include both upstream versions. Label items that apply only to CN or only to GLOBAL; unlabelled items apply to both.
 - Use level-three headings in this order, omitting empty categories. Use the Chinese equivalents of New Features, Improvements, Bug Fixes and Other Changes in the Chinese section.
 - Order items by impact. Write one sentence per item and credit external contributors with a trailing ` @handle`.
 
