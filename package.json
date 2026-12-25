@@ -1,6 +1,6 @@
 {
   "name": "wuwa-tappo-linux",
-  "version": "1.0.6-2",
+  "version": "1.0.6-3",
   "description": "Linux community port of the Wuwa Tappo desktop pet for CN and GLOBAL",
   "private": true,
   "type": "module",

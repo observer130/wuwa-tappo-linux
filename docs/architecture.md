@@ -38,9 +38,10 @@ Contract tests compare both snapshots and locks with the registry. They check un
 | `main` | Transparent, borderless, always on top, initially click-through |
 | `panel` | Minimum 1100 × 760, or 958 pixels wide with the sidebar collapsed |
 | `login` | Content-sized card, centered after applying updated minimum and maximum constraints |
-| `about`, `oss-notice`, `update`, `toast` | Centered on the main window's monitor |
+| `about`, `oss-notice`, `update` | Centered on the main window's monitor |
+| `toast` | Centered on show and recentered when GTK reports a different physical size, including a larger initial height |
 
-Auxiliary windows are created on demand, hidden on close and reused. Transparent surfaces preserve the frontend's rounded corners. GTK must keep the login window resizable for programmatic size changes. The equal minimum and maximum sizes keep the card fixed for the user. `login_window_ready` precedes `login-modal-open`.
+Auxiliary windows are created on demand, hidden on close and reused. Reused windows are centered using their actual outer size, including content-fitted login cards. Both frontends expand the sidebar when reopening the panel, so the host centers a collapsed panel using its upcoming expanded width and preserves any user resizing. Transparent surfaces preserve the frontend's rounded corners. GTK must keep the login window resizable for programmatic size changes. The equal minimum and maximum sizes keep the card fixed for the user. `login_window_ready` precedes `login-modal-open`.
 
 ## Sign-in and sessions
 
@@ -77,6 +78,14 @@ The build selects one API host, one asset host and one resource pointer. See the
 `socket.rs` uses tokio-tungstenite and Tauri channels for open, text, binary, error and close events. It constructs the handshake without forwarding Cookie, Origin, Authorization or arbitrary headers. Window destruction clears its connections. App shutdown clears the rest. Rustls needs an explicitly installed ring provider and TLS 1.2 support for the official service.
 
 `run_network_diagnostics` validates the region and distinct HTTPS origins before checking the run ID cache. The host probes TCP 443 with a timeout. Only successful runs enter the cache. Repeated successful IDs return `already_collected`. Failures remain retryable. The WebView checks HTTP separately, omits credentials, rejects redirects and falls back to the selected pointer if the activity response lacks a trusted resource origin.
+
+### Linux release updates
+
+The pinned frontend schedules checks while online and offers an interactive check. The exact entry patch bypasses the Windows manifest lookup for this operation. The Rust host accepts only the fixed latest-release endpoint for `observer130/wuwa-tappo-linux`. It compares the four numeric Linux version fields and selects exactly one matching regional x86_64 archive. Drafts, prereleases and downgrades are ineligible. The asset request uses the repository API and numeric asset ID, with at most one HTTPS redirect to the GitHub release asset CDN. No WebView headers or download URLs are accepted.
+
+The local `main`, `panel`, `about` and `update` WebViews can use the updater. A successful check returns a resource in the calling WebView's table. The pinned frontend uses separate `plugin:updater|download` and `plugin:updater|install` calls. Download streams progress through the original channel, verifies the [signed digest](building.md#publish), checks the package layout and runs the offline identity probe. The archive limit is 256 MiB and the extraction limit is 512 MiB. A staged resource is tied to that specific update and caller. Neither arbitrary paths nor client-provided bytes are installable.
+
+After the frontend persists counters and disconnects, native installation owns the restart. It exchanges the two directories with `RENAME_EXCHANGE` and starts the new executable at the original path with the inherited lock. The parent waits up to 30 seconds for the main WebView's first valid metrics report over the child's native bridge. The child acknowledges it through a private socket. Failed startup triggers rollback, with a restart of the restored program if the replacement may have taken over the callback socket. Successful updates retain the old folder for [manual recovery](troubleshooting.md#upgrades-and-resets).
 
 ## Geometry and input
 

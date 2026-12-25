@@ -16,6 +16,7 @@ import {
   patchMainTitle,
   patchPetCursor,
   patchRelaunch,
+  patchUpdater,
   patchSessionRestore,
   PET_CURSOR_ANCHORS,
   RELAUNCH_SOURCES,
@@ -56,7 +57,7 @@ styles.set(petCursorName, patchPetCursor(petCursorSource));
 const original = files.get(entry);
 if (!original) throw new Error(`Frontend entry module ${entry} is missing.`);
 verifySocketTarget(files.values(), config);
-const withTitle = patchMainTitle(patchNetworkDiagnostics(original, config), config.productName);
+const withTitle = patchMainTitle(patchNetworkDiagnostics(patchUpdater(original), config), config.productName);
 files.set(entry, patchCookieStorage(global ? withTitle : patchDomesticSdkUrls(withTitle)));
 
 function patchOne(description, matches, patch) {

@@ -292,7 +292,7 @@ ipc_commands! {
     json sync_native_menu WindowScope::ALL => crate::windows::sync_native_menu;
     blocking write_app_log WindowScope::ALL => crate::system::write_app_log;
     blocking get_track_os_info WindowScope::ALL => crate::system::get_track_os_info;
-    blocking check_app_update WindowScope::ALL => crate::system::check_app_update;
+    blocking check_app_update WindowScope::ALL => crate::updater::check;
     tauri load_key_press_count WindowScope::ALL => crate::storage::load_key_press_count;
     tauri save_key_press_count WindowScope::ALL => crate::storage::save_key_press_count;
     tauri load_cumulative_click_count WindowScope::ALL => crate::storage::load_cumulative_click_count;

@@ -19,6 +19,10 @@ sudo dnf install webkit2gtk4.1 gtk3 libsoup3 libxkbcommon libappindicator-gtk3 x
 
 Release builds made on Ubuntu 24.04 require glibc 2.39 or newer. On older distributions, build locally against the installed libraries. See [input permissions](troubleshooting.md#input-and-shortcuts) before running the installer.
 
+## Updating an installation
+
+For a regional release tarball, follow the [in-app update instructions](../README.md#in-app-updates). For a source build, update the checkout and repeat [the build steps](#build-one-region) for the same region. For an installed deb, install the rebuilt package through your package manager. The upstream lock commands below maintain the embedded Windows assets and do not upgrade an installed Linux app.
+
 ## Build dependencies
 
 Use Node.js 20 or newer with npm, Rust 1.97.1 as pinned in `rust-toolchain.toml`, Cargo, Clippy, rustfmt, 7-Zip (`7zz` or `7z`), GNU tar and `sha256sum`. Check the installed Node and Rust versions even when using distribution packages.
@@ -190,7 +194,15 @@ Check each extracted folder for its own binary, lock, scripts, icon, license, bo
 
 ### Publish
 
-Keep the Linux version synchronized in one release commit. The upstream versions may differ. Prepare `dist/RELEASE_NOTES-v<version>.md` with Chinese and English sections, the two upstream versions, region labels and exact download names. Stop if either package fails validation. After review and the release merges, use one annotated tag on the main release commit. Only the two tarballs go to GitHub.
+Keep the Linux version synchronized in one release commit. The upstream versions may differ. Prepare `dist/RELEASE_NOTES-v<version>.md` with Chinese and English sections, the two upstream versions, exact download names, and region labels only on CN- or GLOBAL-specific items (unlabelled items apply to both). Stop if either package fails validation. After review and the release merges, use one annotated tag on the main release commit. Only the two tarballs go to GitHub.
+
+Sign the final release notes after verifying the pair, before tagging or publishing. Run the command from the checkout containing the matching Linux version. The signer verifies both local checksums, then appends two hidden Ed25519 signatures to the notes. Each binds the exact filename, byte length, SHA-256 and normalized bilingual notes. Do not change the notes, tag or archives afterwards. To correct notes before publication, remove both signature comments, review and sign again.
+
+```bash
+node scripts/sign-update.mjs sign "$pair"
+```
+
+The signing host needs the matching owner-only PKCS#8 key at `$XDG_CONFIG_HOME/wuwa-tappo-linux/release-ed25519.pem` (default `~/.config/wuwa-tappo-linux/release-ed25519.pem`). Keep an encrypted offline backup. Builds embed only the raw Base64 public key from `src-tauri/update.pub`. The `generate` subcommand is for initial provisioning only and refuses to overwrite existing keys. A replacement key cannot authorize updates on installations that trust the old key. Stop publication if verification or signing fails.
 
 ```bash
 gh release create "v$version" "$pair/$cn" "$pair/$global" --verify-tag \

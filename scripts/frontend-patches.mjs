@@ -246,3 +246,15 @@ export function verifySocketTarget(modules, config) {
     throw new Error('Regional Socket.IO endpoint or transport changed');
   }
 }
+
+// The official Windows host pointer must never choose the Linux update source.
+// The native install waits for startup confirmation and owns the lock handoff.
+export const UPDATE_SOURCE = 'const r=await resolveUpdaterLatestJsonUrl();if(!r)return cachedUpdate=null,logDiagnostic("UPDATE","check_skipped",{reason_code:"missing_assets_host",interactive:t,network_status:networkSnapshot.value.status},t?"warn":"info"),e?.interactive?{kind:"error",message:i18n.global.t("update_source_not_ready")}:{kind:"none",currentVersion:o};s="native_manifest_check";';
+export const UPDATE_INSTALL = 'await requestPersistClicksBeforeExit(),await requestDisconnectSocketBeforeExit(),await s.install(),await relaunch()';
+export function patchUpdater(source) {
+  for (const anchor of [UPDATE_SOURCE, UPDATE_INSTALL]) {
+    if (source.split(anchor).length !== 2) throw new Error('Official update flow changed');
+  }
+  return source.replace(UPDATE_SOURCE, 'const r="https://api.github.com/repos/observer130/wuwa-tappo-linux/releases/latest";s="native_manifest_check";')
+    .replace(UPDATE_INSTALL, UPDATE_INSTALL.replace(',await relaunch()', ''));
+}

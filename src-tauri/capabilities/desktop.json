@@ -13,6 +13,8 @@
   ],
   "permissions": [
     "core:default",
+    "updater:allow-download",
+    "updater:allow-install",
     "core:window:allow-set-position",
     "core:window:allow-set-size",
     "core:window:allow-set-always-on-top",

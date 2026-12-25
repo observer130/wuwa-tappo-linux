@@ -1,6 +1,6 @@
 [package]
 name = "wuwatappo-linux"
-version = "1.0.6-2"
+version = "1.0.6-3"
 edition = "2021"
 rust-version = "1.85"
 description = "Linux community port of the Wuwa Tappo desktop pet for CN and GLOBAL"
@@ -16,6 +16,12 @@ crate-type = ["lib", "cdylib"]
 tauri-build = { version = "=2.7.1", features = [] }
 
 [dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"] }
+ring = "0.17"
+flate2 = "1"
+tar = { version = "0.4.46", default-features = false }
+tempfile = "3"
+base64 = "0.23"
 tauri = { version = "=2.12.1", features = ["tray-icon", "image-png", "devtools"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-opener = "2"

@@ -15,6 +15,7 @@ mod single_instance;
 mod socket;
 mod storage;
 mod system;
+mod updater;
 mod windows;
 
 use tauri::{
@@ -120,6 +121,7 @@ pub fn run() {
     };
     let app = builder
         .plugin(tauri_plugin_autostart::Builder::new().build())
+        .plugin(updater::plugin())
         .plugin(tauri_plugin_opener::init())
         .manage(windows::WindowState::default())
         .manage(instance_lock)
