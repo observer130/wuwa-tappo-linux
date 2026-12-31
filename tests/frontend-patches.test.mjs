@@ -6,6 +6,7 @@ import {
   patchChestTimers,
   patchCookieStorage,
   patchDomesticSdkUrls,
+  patchFilterClipping,
   patchIndexLanguage,
   patchLoginReady,
   patchPetCursor,
@@ -15,6 +16,10 @@ import {
   PET_CURSOR_MARKER,
   RELAUNCH_SOURCE,
   SESSION_RESTORE_SOURCE,
+  FILTER_CLIPPING_ANCHORS,
+  FILTER_CLIPPING_MARKER,
+  FILTER_MARGIN,
+  assertFilterClipping,
 } from '../scripts/frontend-patches.mjs';
 
 test('CN SDK script and stylesheet use HTTPS from the local Tauri origin', () => {
@@ -271,4 +276,34 @@ test('dock pet cursor follows the frontend-commanded kind', () => {
   assert.throws(() => patchPetCursor(source.replace(PET_CURSOR_ANCHORS[0], '.cat-wrap{width:1px}')), /dock pet stylesheet rule changed/);
   assert.throws(() => patchPetCursor(`${source}${PET_CURSOR_MARKER}`), /already patched/);
   assert.throws(() => patchPetCursor(`${PET_CURSOR_ANCHORS[0]}${PET_CURSOR_ANCHORS[1]}/* trailing */`), /does not end with a rule/);
+});
+
+test('fractional-scale filter margins cover non-none CSS filters', () => {
+  const source = '.a{color:red;filter:brightness(1.06)}.b{filter:none}.c{filter:drop-shadow(0px 2px 0px #E7B77C) grayscale(100%);--x:1}.d{background:url(data:image/png;base64,AAAA)}';
+  const result = patchFilterClipping(source);
+  assert.deepEqual([...result.counts], [
+    ['brightness(1.06)', 1],
+    ['drop-shadow(0px 2px 0px #E7B77C) grayscale(100%)', 1],
+  ]);
+  assert.ok(result.source.includes(`.a{color:red;filter:brightness(1.06) ${FILTER_MARGIN}}`));
+  assert.ok(result.source.includes('.b{filter:none}'));
+  assert.ok(result.source.includes(`filter:drop-shadow(0px 2px 0px #E7B77C) grayscale(100%) ${FILTER_MARGIN};--x:1`));
+  assert.ok(result.source.includes('background:url(data:image/png;base64,AAAA)'));
+  assert.ok(!result.source.includes(`filter:none ${FILTER_MARGIN}`));
+  assert.throws(() => patchFilterClipping('.a{filter:contrast(1.2)}'), /Unexpected official CSS filter/);
+  assert.throws(() => patchFilterClipping(`.a{filter:brightness(1.06) ${FILTER_MARGIN}}`), /already has a Linux filter margin/);
+  assert.throws(() => patchFilterClipping(`${FILTER_CLIPPING_MARKER}.a{}`), /already has a Linux filter margin/);
+});
+
+test('all official filter declarations are frozen with exact counts', () => {
+  const fixture = [...FILTER_CLIPPING_ANCHORS]
+    .flatMap(([filter, count]) => Array.from({ length: count }, () => `.x{filter:${filter}}`))
+    .join('');
+  const result = patchFilterClipping(fixture);
+  const total = [...FILTER_CLIPPING_ANCHORS.values()].reduce((sum, count) => sum + count, 0);
+  assert.equal(total, 47);
+  assert.equal(result.source.split(FILTER_MARGIN).length - 1, total);
+  assert.doesNotThrow(() => assertFilterClipping(result.counts));
+  assert.throws(() => assertFilterClipping(new Map(result.counts).set('brightness(1.06)', 1)), /Expected 6 official CSS filter declarations/);
+  assert.throws(() => assertFilterClipping(new Map([...result.counts].slice(1))), /Expected 28 distinct official CSS filters/);
 });
