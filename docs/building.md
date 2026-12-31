@@ -107,7 +107,7 @@ After reviewing the upstream changes, run `npm run inventory -- --region "$regio
 
 ### Prepare and test with Cargo
 
-`prepare:frontend` runs the same frontend checks as a build. It validates the official Socket.IO transport, diagnostic origins, session storage, login readiness, title, About view, chest timers, cursor and restart paths. CN adjusts domestic SDK URLs and the page language. GLOBAL keeps the official locale selector and uses a private callback inbox. A missing or ambiguous patch anchor requires reviewing the upstream change.
+`prepare:frontend` runs the same frontend checks as a build. It validates the official Socket.IO transport, diagnostic origins, session storage, login readiness, title, About view, chest timers, cursor, CSS filter margins and restart paths. CN adjusts domestic SDK URLs and the page language. GLOBAL keeps the official locale selector and uses a private callback inbox. A missing or ambiguous patch anchor requires reviewing the upstream change.
 
 ```bash
 npm run prepare:frontend -- --region cn

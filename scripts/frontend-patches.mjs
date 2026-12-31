@@ -191,6 +191,76 @@ export function patchPetCursor(source) {
   return `${trimmed}\n${PET_CURSOR_MARKER}\nhtml{--wuwa-pet-cursor:auto}\n.pet-dock,.pet-dock *{cursor:var(--wuwa-pet-cursor,auto)}\n`;
 }
 
+// WebKitGTK snaps a CSS filter's output layer to device pixels. At a fractional
+// device scale (the X11 backend derives 1.5 from Xft.dpi on many desktops) the
+// snap can cut the rightmost device pixel off a rounded control's border or
+// antialiasing. Chrome, and therefore WebView2 on Windows, does not need this
+// extra margin. Appending a fully transparent blurred drop-shadow expands the
+// filter region on every side without changing the painted result. The exact
+// value counts below freeze the pinned official stylesheets so that an upstream
+// filter change stops preparation instead of silently escaping the workaround.
+export const FILTER_MARGIN = 'drop-shadow(0px 0px 1px transparent)';
+export const FILTER_CLIPPING_MARKER = '/* wuwatappo-linux: transparent filter margin for fractional scaling */';
+export const FILTER_CLIPPING_ANCHORS = new Map(Object.entries({
+  'grayscale(40%)': 2,
+  'brightness(1.06)': 6,
+  'brightness(.94)': 4,
+  'drop-shadow(0 2px 0 var(--common-btn-border, #e7b77c)) brightness(1.05)': 1,
+  'drop-shadow(0 4px 0 var(--button-border))': 1,
+  'drop-shadow(0 4px 0 var(--button-border)) brightness(1.06)': 1,
+  'grayscale(100%)': 1,
+  'drop-shadow(0px 4px 2px rgba(221,199,172,.5))': 1,
+  'drop-shadow(0 0 10px rgba(254,246,221,.5))': 1,
+  'drop-shadow(0px 2px 2px rgba(0,0,0,.2))': 4,
+  'drop-shadow(0px 2px 2px rgba(0,0,0,.2)) grayscale(1)': 1,
+  'drop-shadow(0 0 1px #fed291) drop-shadow(0 0 1px rgba(254,210,145,.85))': 1,
+  'grayscale(1)': 1,
+  'drop-shadow(0px 7px 2px rgba(0,0,0,0))': 1,
+  'drop-shadow(0px 7px 2px rgba(0,0,0,.1))': 1,
+  'drop-shadow(0px 2px 0px #ddc7ac) drop-shadow(0px 0px 6px rgba(255,228,176,.9))': 1,
+  'drop-shadow(0px 2px 0px #ddc7ac)': 3,
+  'drop-shadow(0 -4px 0 #FFE179) drop-shadow(4px 0 0 #FFE179) drop-shadow(0 6px 0 #FFE179) drop-shadow(-4px 0 0 #FFE179) drop-shadow(0 0 6px #FFD166)': 2,
+  'drop-shadow(0 2px 0 #DDC7AC)': 2,
+  'drop-shadow(0 4px 0 #ddc7ac)': 1,
+  'drop-shadow(0 2px 0 #DDC7AC) drop-shadow(0px 2px 2px rgba(0,0,0,.2))': 1,
+  'drop-shadow(0px 2px 0px var(--common-btn-border, #E7B77C))': 1,
+  'drop-shadow(0px 1px 0px var(--common-btn-border, #E7B77C))': 1,
+  'drop-shadow(0px 2px 0px #E7B77C) grayscale(100%)': 2,
+  'drop-shadow(0px 2px 0px #995E3F)': 2,
+  'drop-shadow(0px 2px 0px #995E3F) grayscale(100%)': 1,
+  'drop-shadow(0px 2px 0px #E7B77C)': 2,
+  'drop-shadow(0px 1px 0px #E7B77C)': 1,
+}));
+
+export function patchFilterClipping(source) {
+  if (source.includes(FILTER_MARGIN) || source.includes(FILTER_CLIPPING_MARKER)) {
+    throw new Error('Stylesheet already has a Linux filter margin; build from the pristine official frontend.');
+  }
+  const counts = new Map();
+  const patched = source.replace(/([;{])filter:([^;{}]+)(?=[;}])/g, (match, lead, value) => {
+    const filter = value.trim();
+    if (filter === 'none') return match;
+    if (!FILTER_CLIPPING_ANCHORS.has(filter)) {
+      throw new Error(`Unexpected official CSS filter "${filter}"; reconcile the Linux fractional-scale fix before building.`);
+    }
+    counts.set(filter, (counts.get(filter) ?? 0) + 1);
+    return `${match} ${FILTER_MARGIN}`;
+  });
+  return { source: patched, counts };
+}
+
+export function assertFilterClipping(counts) {
+  if (counts.size !== FILTER_CLIPPING_ANCHORS.size) {
+    throw new Error(`Expected ${FILTER_CLIPPING_ANCHORS.size} distinct official CSS filters, found ${counts.size}; reconcile the Linux fractional-scale fix before building.`);
+  }
+  for (const [filter, expected] of FILTER_CLIPPING_ANCHORS) {
+    const actual = counts.get(filter) ?? 0;
+    if (actual !== expected) {
+      throw new Error(`Expected ${expected} official CSS filter declarations "${filter}", found ${actual}; reconcile the Linux fractional-scale fix before building.`);
+    }
+  }
+}
+
 // The router resets the native main title on startup and on locale changes.
 export function patchMainTitle(source, productName) {
   const anchor = 'const t=i18n.global.t("native_window_title"),n=APP_DISPLAY_NAME.trim()||(typeof t=="string"?t.trim():"");if(n)try{await e.setTitle(n)}';

@@ -5,6 +5,7 @@ import { verifyContract } from './verify-contract.mjs';
 import path from 'node:path';
 import {
   patchAbout,
+  patchFilterClipping,
   patchNetworkDiagnostics,
   verifySocketTarget,
   patchGlobalAuth,
@@ -18,6 +19,8 @@ import {
   patchRelaunch,
   patchUpdater,
   patchSessionRestore,
+  assertFilterClipping,
+  FILTER_CLIPPING_MARKER,
   PET_CURSOR_ANCHORS,
   RELAUNCH_SOURCES,
 } from './frontend-patches.mjs';
@@ -53,6 +56,16 @@ if (petCursorTargets.length !== 1) {
 }
 const [[petCursorName, petCursorSource]] = petCursorTargets;
 styles.set(petCursorName, patchPetCursor(petCursorSource));
+const filterCounts = new Map();
+for (const [name, content] of styles) {
+  const patched = patchFilterClipping(content);
+  if (patched.source === content) continue;
+  for (const [filter, count] of patched.counts) {
+    filterCounts.set(filter, (filterCounts.get(filter) ?? 0) + count);
+  }
+  styles.set(name, `${FILTER_CLIPPING_MARKER}\n${patched.source}`);
+}
+assertFilterClipping(filterCounts);
 
 const original = files.get(entry);
 if (!original) throw new Error(`Frontend entry module ${entry} is missing.`);
