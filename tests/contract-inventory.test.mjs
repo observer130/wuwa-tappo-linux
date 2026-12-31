@@ -9,12 +9,12 @@ const contract = JSON.parse(fs.readFileSync(new URL('./contracts.json', import.m
 const runtimeCommands = contract.commands.filter(item => item.kind === 'application' && item.scopes.includes('application-runtime'));
 
 test('CN runtime and Windows installer have separate exhaustive inventories', () => {
-  assert.equal(runtimeCommands.length, 58);
+  assert.equal(runtimeCommands.length, 68);
   assert.equal(contract.commands.filter(item => item.kind === 'application' && item.scopes.includes('windows-installer')).length, 9);
   assert.equal(contract.commands.filter(item => item.kind === 'plugin').length, 116);
-  assert.equal(contract.events.length, 70);
+  assert.equal(contract.events.length, 73);
   assert.equal(contract.sourceApplication.region, 'CN');
-  assert.equal(contract.sourceApplication.entryModule, 'index-xsA2MGQ8.js');
+  assert.equal(contract.sourceApplication.entryModule, 'index-BgjmWemv.js');
   const lock = JSON.parse(fs.readFileSync(new URL('../upstream-cn.json', import.meta.url), 'utf8'));
   assert.equal(contract.sourceApplication.version, lock.version);
   assert.match(contract.sourceApplication.assetSha256, /^[0-9a-f]{64}$/);
@@ -34,7 +34,7 @@ test('commands reached through a wrapped invoke alias are still inventoried', ()
   const exit = contract.commands.find(item => item.name === 'exit_maintenance_app');
   assert.ok(exit, 'exit_maintenance_app is missing from the CN inventory');
   assert.ok(exit.callSites.some(site => site.wrapped === true && site.role === 'invoke'));
-  assert.ok(exit.callSites.some(site => /^n\(F\)\("exit_maintenance_app"\)$/.test(site.source)));
+  assert.ok(exit.callSites.some(site => /^[$\w]+\([$\w]+\)\("exit_maintenance_app"\)$/.test(site.source)));
 });
 
 test('safe area response schema documents every field the native side returns', () => {
@@ -51,7 +51,7 @@ test('all command and event evidence preserves JavaScript and UTF-8 byte ranges'
     assert.ok(site.file.endsWith('.js'));
     assert.ok(site.context.includes(site.source));
   }
-  assert.ok(contract.commands.find(item => item.name === 'get_boot_diagnostics').callSites.some(site => site.callee === 'Et'));
+  assert.ok(contract.commands.find(item => item.name === 'get_boot_diagnostics').callSites.some(site => site.callee === 'Tt'));
   assert.ok(contract.commands.find(item => item.name === 'open_panel_window').callSites.some(site => site.callee === 'u'));
 });
 
@@ -122,6 +122,21 @@ test('hit region and random outfit contracts expose typed fields', () => {
   assert.equal(randomOutfit.properties.randomAccessory.type, 'boolean');
 });
 
+test('login device, sleeping and latest-version contracts stay typed', () => {
+  assert.equal(contract.bootContract.routes.loginDevices, '/login-devices');
+  const command = name => contract.commands.find(item => item.name === name);
+  assert.deepEqual(Object.keys(command('get_login_device').response.properties).sort(), ['device_id', 'device_name', 'platform']);
+  assert.equal(command('get_login_device').response.properties.platform.type, 'string');
+  assert.equal(command('get_login_devices_snapshot').response.anyOf[1].type, 'object');
+  assert.equal(command('open_login_devices_window').request.properties.payload.type, 'object');
+  assert.equal(command('set_main_pet_sleeping').request.properties.sleeping.type, 'boolean');
+  assert.equal(command('should_close_panel_on_toggle').response.type, 'boolean');
+  assert.deepEqual(command('set_latest_app_version').request.properties.version.anyOf.map(item => item.type), ['null', 'string']);
+  assert.deepEqual(command('get_latest_app_version').response.anyOf.map(item => item.type), ['null', 'string']);
+  assert.equal(contract.events.find(item => item.name === 'cat-latest-app-version').payload.anyOf[1].type, 'string');
+  assert.equal(contract.events.find(item => item.name === 'login-devices-changed').payload.type, 'undefined');
+});
+
 test('AST inventory resolves short imports and dynamic destructuring without following shadowed names', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'wuwa-contract-test-'));
   try {
@@ -189,8 +204,8 @@ test('GLOBAL application, installer, deep-link and dialog scopes match the revie
   const lock = JSON.parse(fs.readFileSync(new URL('../upstream-global.json', import.meta.url)));
   assert.equal(global.sourceApplication.region, 'GLOBAL');
   assert.equal(global.sourceApplication.version, lock.version);
-  assert.equal(global.sourceApplication.entryModule, 'index-0FdLwWnc.js');
-  assert.equal(global.sourceApplication.assetSha256, 'd75f6d8228e36db98a574f87acb36f4dad3fa3d593dfaef7ed1831935db42bfc');
+  assert.equal(global.sourceApplication.entryModule, 'index-BGymtiA_.js');
+  assert.equal(global.sourceApplication.assetSha256, '9608eba2e9eaa8058b5961e56a878b51e87fbb773bece52be8a77c6a47fb9a19');
   assert.equal(global.runtimeConstants.clickCacheEnvironment, 'global-global-prod');
   assert.equal(global.runtimeConstants.authCallbackScheme, 'wuwa-buddy');
   const runtime = global.commands.filter(item => item.kind === 'application' && item.scopes.includes('application-runtime'));
@@ -198,7 +213,7 @@ test('GLOBAL application, installer, deep-link and dialog scopes match the revie
   assert.equal(runtime.filter(item => item.request?.properties.environment?.value === 'global-global-prod').length, 6);
   assert.equal(global.commands.filter(item => item.kind === 'application' && item.scopes.includes('windows-installer')).length, 11);
   assert.equal(global.commands.filter(item => item.kind === 'plugin').length, 120);
-  assert.equal(global.events.length, 71);
+  assert.equal(global.events.length, 74);
   assert.equal(global.dynamicCalls.length, 19);
   const command = name => global.commands.find(item => item.name === name);
   for (const name of ['get_preferred_system_ui_languages', 'get_installed_app_locale',

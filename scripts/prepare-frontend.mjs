@@ -5,6 +5,7 @@ import { verifyContract } from './verify-contract.mjs';
 import path from 'node:path';
 import {
   patchAbout,
+  patchFilterClipping,
   patchNetworkDiagnostics,
   verifySocketTarget,
   patchGlobalAuth,
@@ -18,6 +19,8 @@ import {
   patchRelaunch,
   patchUpdater,
   patchSessionRestore,
+  assertFilterClipping,
+  FILTER_CLIPPING_MARKER,
   PET_CURSOR_ANCHORS,
   RELAUNCH_SOURCES,
 } from './frontend-patches.mjs';
@@ -53,12 +56,23 @@ if (petCursorTargets.length !== 1) {
 }
 const [[petCursorName, petCursorSource]] = petCursorTargets;
 styles.set(petCursorName, patchPetCursor(petCursorSource));
+const filterCounts = new Map();
+for (const [name, content] of styles) {
+  const patched = patchFilterClipping(content);
+  if (patched.source === content) continue;
+  for (const [filter, count] of patched.counts) {
+    filterCounts.set(filter, (filterCounts.get(filter) ?? 0) + count);
+  }
+  styles.set(name, `${FILTER_CLIPPING_MARKER}\n${patched.source}`);
+}
+assertFilterClipping(filterCounts);
 
 const original = files.get(entry);
 if (!original) throw new Error(`Frontend entry module ${entry} is missing.`);
 verifySocketTarget(files.values(), config);
 const withTitle = patchMainTitle(patchNetworkDiagnostics(patchUpdater(original), config), config.productName);
-files.set(entry, patchCookieStorage(global ? withTitle : patchDomesticSdkUrls(withTitle)));
+const withLoginReady = patchLoginReady(withTitle);
+files.set(entry, patchCookieStorage(global ? withLoginReady : patchDomesticSdkUrls(withLoginReady)));
 
 function patchOne(description, matches, patch) {
   const selected = [...files].filter(([name, content]) => matches(name, content));
@@ -69,11 +83,10 @@ function patchOne(description, matches, patch) {
   files.set(name, patch(content));
 }
 
-patchOne('modal event bridge', name => /\/modalBridge-[^/]+\.js$/.test(name), patchLoginReady);
 patchOne('About view', (_, content) => content.includes('about_content') && content.includes('系统配置'), text => patchAbout(text, region));
-patchOne('chest timer view', (_, content) => content.includes('function lo(){if(!S.isLoggedIn){Qt.value=0'), patchChestTimers);
+patchOne('chest timer view', (_, content) => content.includes('function Jn(){if(!A.isLoggedIn){Kt.value=0'), patchChestTimers);
 if (global) patchOne('GLOBAL login', (_, content) => content.includes('function bindOverseasAuthDeepLink('), patchGlobalAuth);
-else patchOne('login session restore', (_, content) => content.includes('function cn(e={}){return Z(),P("infoToken")?') && content.includes('根据 infoToken 恢复登录态失败'), patchSessionRestore);
+else patchOne('login session restore', (_, content) => content.includes('function gn(e={}){return ee(),h("infoToken")?') && content.includes('根据 infoToken 恢复登录态失败'), patchSessionRestore);
 patchOne('plugin process relaunch', (_, content) => content.includes(RELAUNCH_SOURCES[region]), text => patchRelaunch(text, region));
 
 await rm(output, { recursive: true, force: true });

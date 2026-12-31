@@ -59,7 +59,7 @@ for (const region of ['cn', 'global']) {
     assert.throws(() => verifySocketTarget([], config));
     assert.throws(() => verifySocketTarget([...modules, ...modules], config));
     assert.throws(() => patchNetworkDiagnostics(source, other));
-    for (const fragment of ['new URL(t.data.assets_host.trim())', 'const g=await fetch(n,{signal:r.signal', config.pointerUrl]) {
+    for (const fragment of ['new URL(t.data.assets_host.trim())', 'const g=await fetch(n,{signal:i.signal', config.pointerUrl]) {
       assert.throws(() => patchNetworkDiagnostics(source.replace(fragment, ''), config));
     }
     assert.throws(() => patchNetworkDiagnostics(source + source, config));

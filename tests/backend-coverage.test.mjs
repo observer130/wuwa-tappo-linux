@@ -46,3 +46,20 @@ test('injected runtime scripts are Linux builds with platform-neutral file names
   const sources = await readdir(new URL('src-tauri/src/', root));
   assert.deepEqual(sources.filter(name => name.endsWith('.mac.rs')), []);
 });
+
+test('the login device window uses its own label, route and snapshot policy', async () => {
+  const capabilities = JSON.parse(await readFile(new URL('src-tauri/capabilities/desktop.json', root), 'utf8'));
+  assert.ok(capabilities.windows.includes('login-devices'));
+  const ipc = await readFile(new URL('src-tauri/src/ipc.rs', root), 'utf8');
+  assert.match(ipc, /json close_login_devices_window WindowScope::LOGIN_DEVICES/);
+  assert.match(ipc, /json get_login_devices_snapshot WindowScope::LOGIN_DEVICES/);
+  assert.match(ipc, /b"login-devices" => Some\(Self::LoginDevices\)/);
+  const windows = await readFile(new URL('src-tauri/src/windows.rs', root), 'utf8');
+  assert.match(windows, /open_login_devices_window[\s\S]*?\/login-devices/);
+  assert.match(windows, /fn close_login_devices_window[\s\S]*?login_devices[\s\S]*?= None/);
+  assert.match(windows, /fn set_main_pet_sleeping[\s\S]*?pet_sleeping/);
+  assert.match(windows, /const SLEEP_HIDDEN_WINDOWS: \[&str; 4\] = \["panel", "about", "oss-notice", "login"\];/);
+  assert.match(windows, /fn hide_windows_for_sleep\(app: &AppHandle\)[\s\S]*?for label in SLEEP_HIDDEN_WINDOWS/);
+  assert.match(windows, /fn set_main_pet_sleeping[\s\S]*?hide_windows_for_sleep\(app\)/);
+  assert.match(windows, /fn open_login_devices_window[\s\S]*?if state\.pet_sleeping\(\)[\s\S]*?Login device list cannot be opened in the current app state/);
+});

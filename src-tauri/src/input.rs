@@ -768,6 +768,11 @@ fn key_label_for(layout: Option<&crate::layout::KeyLayout>, code: u16) -> String
         .unwrap_or_else(|| key_label(code))
 }
 
+fn counting_paused(app: &AppHandle) -> bool {
+    app.try_state::<crate::windows::WindowState>()
+        .is_some_and(|state| state.pet_sleeping())
+}
+
 fn apply_key_effect(
     app: &AppHandle,
     router: &InputRouter,
@@ -785,13 +790,19 @@ fn apply_key_effect(
                     .or_else(|| crate::shortcuts::dom_key_code(code))
             };
             dispatch_shortcut(app, shortcuts, router.pressed_keys(), key_code);
-            let _ = app.emit("key-press", key_label_for(layout, code));
+            if !counting_paused(app) {
+                let _ = app.emit("key-press", key_label_for(layout, code));
+            }
         }
         KeyEventEffect::KeyRelease { code } => {
-            let _ = app.emit("key-release", key_label_for(layout, code));
+            if !counting_paused(app) {
+                let _ = app.emit("key-release", key_label_for(layout, code));
+            }
         }
         KeyEventEffect::GamepadPress => {
-            let _ = app.emit("gamepad-button-press", ());
+            if !counting_paused(app) {
+                let _ = app.emit("gamepad-button-press", ());
+            }
         }
         KeyEventEffect::None => {}
     }
@@ -828,7 +839,9 @@ fn apply_frame_event(
         EV_ABS => {
             let presses = router.abs_event(device_id, event.code, event.value);
             for _ in 0..presses {
-                let _ = context.app.emit("gamepad-button-press", ());
+                if !counting_paused(context.app) {
+                    let _ = context.app.emit("gamepad-button-press", ());
+                }
             }
         }
         EV_KEY => {

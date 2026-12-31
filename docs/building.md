@@ -107,7 +107,7 @@ After reviewing the upstream changes, run `npm run inventory -- --region "$regio
 
 ### Prepare and test with Cargo
 
-`prepare:frontend` runs the same frontend checks as a build. It validates the official Socket.IO transport, diagnostic origins, session storage, login readiness, title, About view, chest timers, cursor and restart paths. CN adjusts domestic SDK URLs and the page language. GLOBAL keeps the official locale selector and uses a private callback inbox. A missing or ambiguous patch anchor requires reviewing the upstream change.
+`prepare:frontend` runs the same frontend checks as a build. It validates the official Socket.IO transport, diagnostic origins, session storage, login readiness, title, About view, chest timers, cursor, CSS filter margins and restart paths. CN adjusts domestic SDK URLs and the page language. GLOBAL keeps the official locale selector and uses a private callback inbox. A missing or ambiguous patch anchor requires reviewing the upstream change.
 
 ```bash
 npm run prepare:frontend -- --region cn
@@ -187,6 +187,9 @@ Check each extracted folder for its own binary, lock, scripts, icon, license, bo
 ### Desktop regression checks
 
 - Test GLOBAL callbacks on cold start, with a hidden main window and during listener registration. Check cancellation, stale state, duplicate delivery, restart and malformed input. Verify log redaction without recording callback contents.
+- Open the login device list from the sign-in limit flow and Settings. Check that only the `login-devices` window can read or close its snapshot, that a refresh updates an already-open window through `login-devices-changed`, and that closing it clears the snapshot.
+- Enter a sleeping device session if test accounts allow it. Verify that pointer and mouse input still activate the pet while key and controller counting is paused, that entering sleep hides open settings, About, OSS notice and login windows, that the device list refuses to open while sleeping, and that the state resets after activation.
+- Confirm that GLOBAL browser login refreshes the user callback entry without replacing another application's handler. Check that the settings page updates the latest version from `cat-latest-app-version` and `get_latest_app_version`.
 - Check [language selection](architecture.md#global-language-selection) across restarts, reused windows and tray submenus. Check long translations and font coverage.
 - Verify that an existing CN profile retains shortcuts and per-account counters after an upgrade. Use an isolated copy for write tests.
 - Check positioning and XShape click-through at fractional scales and across displays. Test F7, F8 and F9 without focus, then verify keyboard, mouse and controller counts.

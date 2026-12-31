@@ -38,12 +38,25 @@ Contract tests compare both snapshots and locks with the registry. They check un
 | `main` | Transparent, borderless, always on top, initially click-through |
 | `panel` | Minimum 1100 × 760, or 958 pixels wide with the sidebar collapsed |
 | `login` | Content-sized card, centered after applying updated minimum and maximum constraints |
+| `login-devices` | Fixed device-list card opened from the sign-in limit prompt or Settings; hidden on close |
 | `about`, `oss-notice`, `update` | Centered on the main window's monitor |
 | `toast` | Centered on show and recentered when GTK reports a different physical size, including a larger initial height |
 
 Auxiliary windows are created on demand, hidden on close and reused. Reused windows are centered using their actual outer size, including content-fitted login cards. Both frontends expand the sidebar when reopening the panel, so the host centers a collapsed panel using its upcoming expanded width and preserves any user resizing. Transparent surfaces preserve the frontend's rounded corners. GTK must keep the login window resizable for programmatic size changes. The equal minimum and maximum sizes keep the card fixed for the user. `login_window_ready` precedes `login-modal-open`.
 
 ## Sign-in and sessions
+
+### Login devices and sleeping sessions
+
+The official sign-in request includes a device identifier, name and platform. `get_login_device` derives the identifier and name locally: the identifier is a truncated SHA-256 digest of the machine id (or hostname when no machine id exists), and the name is the hostname. The platform is the Rust target OS name (`linux` on the supported target). The identifier and name are cached for the process lifetime; none of the fields are written to logs.
+
+The device-limit prompt and the Settings device list open the `login-devices` window at `/login-devices`. `open_login_devices_window` stores the official payload only in native memory, shows or focuses the window, and emits `login-devices-changed`; the window reads it through `get_login_devices_snapshot`. Only that window may read or close the snapshot. `close_login_devices_window`, a window-manager close and window destruction clear it so removal tickets do not outlive the card. The snapshot is never logged.
+
+The official frontend can put this device's session to sleep when another device signs in. It sets the sleeping cookie, emits `cat-device-sleep` for the other windows and calls `set_main_pet_sleeping`. While sleeping, the native input worker still forwards pointer and mouse events so the pet's activation button works, but it pauses key, key-release and controller counting events. The frontend already suppresses its own click accounting in that state. Entering sleep also hides the settings, About, OSS notice and login windows through the normal close paths; the device list window refuses to open while the session is sleeping.
+
+Before opening the GLOBAL browser login page, the frontend calls `register_overseas_login_protocol`. The GLOBAL host points the per-user `wuwa-tappo-global-auth.desktop` entry at the current executable and sets the default `wuwa-buddy` handler with `xdg-mime`; it refuses to replace a handler owned by another application. CN treats the command as a no-op. The installer's `--register-callback` option remains a manual repair path.
+
+`restart_desktop_app` uses the same locked restart path as the Linux `restart_app` bridge command.
 
 ### GLOBAL language selection
 
@@ -83,6 +96,8 @@ The build selects one API host, one asset host and one resource pointer. See the
 
 The pinned frontend schedules checks while online and offers an interactive check. The exact entry patch bypasses the Windows manifest lookup for this operation. The Rust host accepts only the fixed latest-release endpoint for `observer130/wuwa-tappo-linux`. It compares the four numeric Linux version fields and selects exactly one matching regional x86_64 archive. Drafts, prereleases and downgrades are ineligible. The asset request uses the repository API and numeric asset ID, with at most one HTTPS redirect to the GitHub release asset CDN. No WebView headers or download URLs are accepted.
 
+The check publishes its result through `set_latest_app_version`; the host stores the normalized version (or null) and emits `cat-latest-app-version`. The settings panel reads the current value with `get_latest_app_version` and refreshes from the event.
+
 The local `main`, `panel`, `about` and `update` WebViews can use the updater. A successful check returns a resource in the calling WebView's table. The pinned frontend uses separate `plugin:updater|download` and `plugin:updater|install` calls. Download streams progress through the original channel, verifies the [signed digest](building.md#publish), checks the package layout and runs the offline identity probe. The archive limit is 256 MiB and the extraction limit is 512 MiB. A staged resource is tied to that specific update and caller. Neither arbitrary paths nor client-provided bytes are installable.
 
 After the frontend persists counters and disconnects, native installation owns the restart. It exchanges the two directories with `RENAME_EXCHANGE` and starts the new executable at the original path with the inherited lock. The parent waits up to 30 seconds for the main WebView's first valid metrics report over the child's native bridge. The child acknowledges it through a private socket. Failed startup triggers rollback, with a restart of the restored program if the replacement may have taken over the callback socket. Successful updates retain the old folder for [manual recovery](troubleshooting.md#upgrades-and-resets).
@@ -92,6 +107,8 @@ After the frontend persists counters and disconnects, native installation owns t
 ### Coordinates and hit regions
 
 GTK can apply fractional scaling when Tao still reports 1.0. `platform.js` reports the WebKit device pixel ratio and CSS viewport on load and resize. `geometry::physical_to_css` maps physical pointer samples into CSS hit rectangles. `geometry::css_to_payload` maps events back into the coordinate space expected by the frontend. Window sizes, centering, taskbar insets and the physical XShape boundary use the same conversion.
+
+WebKitGTK snaps a CSS filter's output layer to device pixels. At a fractional scale such as 1.5, a rounded control whose `filter: drop-shadow(...)` or other filter has no blur margin can lose the rightmost device pixel of its border or antialiasing. Preparation appends a transparent `drop-shadow(0px 0px 1px transparent)` to every non-`none` filter declaration in the bundled stylesheets. The margin expands the filter region on every side and leaves the painted result unchanged. Exact filter values and counts are checked against the pinned official CSS, so a changed stylesheet stops preparation. Chromium-based WebView2 does not need this margin.
 
 `set_main_hit_region` supplies CSS rectangles. Normally `regions` defines XShape's input area. During passthrough or chest-only interaction, `input_regions` narrows it to interactive targets such as the reward button or a member's pet. An update replaces these only when `update_native_input` is true. The Windows `nativeInput` hint does not toggle the Linux evdev worker. Mouse capture temporarily expands the shape to the full window. Auxiliary hit regions suppress forwarding to the main window.
 
@@ -110,6 +127,7 @@ The window thread publishes immutable `InteractionSnapshot` values containing ge
 - Input is buffered through `SYN_REPORT`. On `SYN_DROPPED`, `EVIOCGKEY` and `EVIOCGABS` reconcile owned states. Removing a device releases only its own holds. A reconnected path starts with new ownership.
 - Mouse codes 272–274 emit `mouse-button`. Keyboard codes below 256 use the active XKB layout for browser key names and DOM key codes. Auto-repeat does not release a held key.
 - Gamepad button ranges, D-pad rising edges and analog triggers crossing their midpoint emit `gamepad-button-press`. A diagonal can produce two directions. The frontend counts these events.
+- While the device session sleeps, key and controller counting events are withheld; pointer motion and mouse buttons remain available for the activation button.
 - `shortcuts.json` stores bindings for game mode, screen switching and pet visibility. Defaults are F7, F8 and F9. Capture suspends matching. Duplicate bindings return `duplicate`. Valid changes broadcast `app-shortcuts-changed`. Matching works without focus when the input worker has permission.
 
 ### Counters, chests and logs
