@@ -108,6 +108,8 @@ After the frontend persists counters and disconnects, native installation owns t
 
 GTK can apply fractional scaling when Tao still reports 1.0. `platform.js` reports the WebKit device pixel ratio and CSS viewport on load and resize. `geometry::physical_to_css` maps physical pointer samples into CSS hit rectangles. `geometry::css_to_payload` maps events back into the coordinate space expected by the frontend. Window sizes, centering, taskbar insets and the physical XShape boundary use the same conversion.
 
+WebKitGTK snaps a CSS filter's output layer to device pixels. At a fractional scale such as 1.5, a rounded control whose `filter: drop-shadow(...)` or other filter has no blur margin can lose the rightmost device pixel of its border or antialiasing. Preparation appends a transparent `drop-shadow(0px 0px 1px transparent)` to every non-`none` filter declaration in the bundled stylesheets. The margin expands the filter region on every side and leaves the painted result unchanged. Exact filter values and counts are checked against the pinned official CSS, so a changed stylesheet stops preparation. Chromium-based WebView2 does not need this margin.
+
 `set_main_hit_region` supplies CSS rectangles. Normally `regions` defines XShape's input area. During passthrough or chest-only interaction, `input_regions` narrows it to interactive targets such as the reward button or a member's pet. An update replaces these only when `update_native_input` is true. The Windows `nativeInput` hint does not toggle the Linux evdev worker. Mouse capture temporarily expands the shape to the full window. Auxiliary hit regions suppress forwarding to the main window.
 
 ### Pointer behavior

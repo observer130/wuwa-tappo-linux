@@ -88,6 +88,10 @@ Check the WebKit device pixel ratio against your display scale, then look for no
 
 With mixed display scales, move the pet to the target display and reopen the panel. The Linux host does not broadcast Windows display-change events on hotplug. Existing panels can require reopening after resolution or layout changes. Drag a clipped window by its title bar. The current-monitor synchronization command makes the main window visible across workspaces without moving it to a new monitor.
 
+### Rounded controls lose a thin strip at fractional scaling
+
+At fractional scales such as 150%, WebKitGTK can round a CSS filter's output to device pixels and cut off the rightmost pixel column of a rounded control's border or shadow. Preparation adds a transparent 1px blur margin to every non-`none` filter declaration in the official stylesheets so the filter region extends past the painted border. If this strip appears, confirm that the running binary embeds a prepared frontend; a stylesheet change that is not covered by the margin stops preparation. See [fractional scaling](architecture.md#coordinates-and-hit-regions).
+
 ### Hover, dragging and click-through
 
 XWayland can freeze pointer coordinates outside the pet's input shape. The host suppresses stale motion and keeps counting outside clicks. On KWin a stationary pointer can require movement before hover returns. After dragging, the pet's input shape can consume clicks over another window, including fullscreen content. Use game mode to suspend normal pet interaction.
