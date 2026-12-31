@@ -125,6 +125,8 @@ test('hit region and random outfit contracts expose typed fields', () => {
 test('login device, sleeping and latest-version contracts stay typed', () => {
   assert.equal(contract.bootContract.routes.loginDevices, '/login-devices');
   const command = name => contract.commands.find(item => item.name === name);
+  assert.deepEqual(Object.keys(command('get_login_device').response.properties).sort(), ['device_id', 'device_name', 'platform']);
+  assert.equal(command('get_login_device').response.properties.platform.type, 'string');
   assert.equal(command('get_login_devices_snapshot').response.anyOf[1].type, 'object');
   assert.equal(command('open_login_devices_window').request.properties.payload.type, 'object');
   assert.equal(command('set_main_pet_sleeping').request.properties.sleeping.type, 'boolean');

@@ -296,6 +296,14 @@ fn login_device_name(host: &str) -> String {
     }
 }
 
+fn login_device_payload(device_id: &str, device_name: &str) -> Value {
+    json!({
+        "device_id": device_id,
+        "device_name": device_name,
+        "platform": std::env::consts::OS,
+    })
+}
+
 pub(crate) fn get_login_device(
     _app: &AppHandle,
     _label: &str,
@@ -310,10 +318,7 @@ pub(crate) fn get_login_device(
             login_device_name(&host),
         )
     });
-    Ok(json!({
-        "device_id": device_id,
-        "device_name": device_name,
-    }))
+    Ok(login_device_payload(device_id, device_name))
 }
 
 pub(crate) fn register_overseas_login_protocol(
@@ -397,6 +402,14 @@ mod tests {
         assert_eq!(login_device_name("  my host  "), "my host");
         assert_eq!(login_device_name(""), "Linux");
         assert_eq!(login_device_name(&"x".repeat(40)).len(), 32);
+    }
+
+    #[test]
+    fn login_device_payload_includes_the_platform() {
+        let payload = login_device_payload("device-id", "host");
+        assert_eq!(payload["device_id"].as_str(), Some("device-id"));
+        assert_eq!(payload["device_name"].as_str(), Some("host"));
+        assert_eq!(payload["platform"].as_str(), Some(std::env::consts::OS));
     }
 
     #[test]

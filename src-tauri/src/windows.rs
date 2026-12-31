@@ -110,9 +110,17 @@ impl WindowState {
     /// Device-sleep state reported by the main route. The official frontend
     /// already suppresses its own click accounting while sleeping; native key
     /// and controller counting events follow the same state, while pointer and
-    /// mouse events must keep reaching the activation button.
+    /// mouse events must keep reaching the activation button. Entering sleep
+    /// also hides the settings, About, OSS notice and login windows.
     pub(crate) fn pet_sleeping(&self) -> bool {
         self.pet_sleeping.load(Ordering::Acquire)
+    }
+
+    /// Update the pet-sleep state. Returns true only when the session enters
+    /// sleep, so entering sleep hides the auxiliary windows exactly once.
+    pub(crate) fn set_pet_sleeping(&self, sleeping: bool) -> bool {
+        let previous = self.pet_sleeping.swap(sleeping, Ordering::AcqRel);
+        sleeping && !previous
     }
 }
 
@@ -1320,6 +1328,9 @@ pub(crate) fn open_login_devices_window(
     args: &Value,
 ) -> Result<Value, String> {
     let state = app.state::<WindowState>();
+    if state.pet_sleeping() {
+        return Err("Login device list cannot be opened in the current app state".into());
+    }
     let LoginDevicesArgs { payload } = parse_args(args)?;
     if !payload.is_object() {
         return Err("Login device snapshot must be an object".into());
@@ -1407,15 +1418,33 @@ pub(crate) fn get_latest_app_version(
     Ok(version.map_or(Value::Null, Value::String))
 }
 
+const SLEEP_HIDDEN_WINDOWS: [&str; 4] = ["panel", "about", "oss-notice", "login"];
+
+fn hide_windows_for_sleep(app: &AppHandle) {
+    for label in SLEEP_HIDDEN_WINDOWS {
+        let had_window = app.get_webview_window(label).is_some();
+        if let Err(error) = close(app, label) {
+            eprintln!("[pet-sleep] Could not hide {label}: {error}");
+            continue;
+        }
+        if label == "login" && had_window {
+            // The official host announces the hidden login modal separately.
+            // The port's window close helper already emits cat-login-overlay(false)
+            // for the bundled frontend.
+            let _ = app.emit("login-modal-closed", ());
+        }
+    }
+}
+
 pub(crate) fn set_main_pet_sleeping(
     app: &AppHandle,
     _label: &str,
     args: &Value,
 ) -> Result<Value, String> {
     let PetSleepingArgs { sleeping } = parse_args(args)?;
-    app.state::<WindowState>()
-        .pet_sleeping
-        .store(sleeping, Ordering::Release);
+    if app.state::<WindowState>().set_pet_sleeping(sleeping) {
+        hide_windows_for_sleep(app);
+    }
     Ok(Value::Null)
 }
 
@@ -2141,6 +2170,19 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::interaction::HitState;
+
+    #[test]
+    fn entering_pet_sleep_only_hides_windows_on_the_transition() {
+        let state = WindowState::default();
+        assert!(!state.set_pet_sleeping(false));
+        assert!(!state.pet_sleeping());
+        assert!(state.set_pet_sleeping(true));
+        assert!(state.pet_sleeping());
+        assert!(!state.set_pet_sleeping(true));
+        assert!(!state.set_pet_sleeping(false));
+        assert!(!state.pet_sleeping());
+        assert!(state.set_pet_sleeping(true));
+    }
 
     #[test]
     fn only_the_monitor_latch_ignores_input() {
