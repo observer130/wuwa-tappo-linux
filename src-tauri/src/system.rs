@@ -1,3 +1,4 @@
+use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -242,6 +243,89 @@ pub(crate) fn get_track_os_info(
     Ok(json!({"os": "Linux", "osVersion": version}))
 }
 
+fn hostname() -> String {
+    fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            std::env::var("HOSTNAME")
+                .ok()
+                .filter(|value| !value.is_empty())
+        })
+        .unwrap_or_else(|| "Linux".to_owned())
+}
+
+fn machine_id() -> Option<String> {
+    ["/etc/machine-id", "/var/lib/dbus/machine-id"]
+        .into_iter()
+        .find_map(|path| {
+            fs::read_to_string(path)
+                .ok()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        })
+}
+
+fn login_device_id(machine: Option<&str>, host: &str) -> String {
+    let seed = match machine.filter(|value| !value.is_empty()) {
+        Some(machine) => format!("wuwatappo-linux:machine:{machine}"),
+        None => format!("wuwatappo-linux:host:{host}"),
+    };
+    let hash = digest(&SHA256, seed.as_bytes());
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut id = String::with_capacity(32);
+    for byte in &hash.as_ref()[..16] {
+        id.push(HEX[(byte >> 4) as usize] as char);
+        id.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    id
+}
+
+fn login_device_name(host: &str) -> String {
+    let name: String = host
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(32)
+        .collect();
+    let name = name.trim();
+    if name.is_empty() {
+        "Linux".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+pub(crate) fn get_login_device(
+    _app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    static DEVICE: OnceLock<(String, String)> = OnceLock::new();
+    let (device_id, device_name) = DEVICE.get_or_init(|| {
+        let host = hostname();
+        let machine = machine_id();
+        (
+            login_device_id(machine.as_deref(), &host),
+            login_device_name(&host),
+        )
+    });
+    Ok(json!({
+        "device_id": device_id,
+        "device_name": device_name,
+    }))
+}
+
+pub(crate) fn register_overseas_login_protocol(
+    _app: &AppHandle,
+    _label: &str,
+    _args: &Value,
+) -> Result<Value, String> {
+    #[cfg(wuwa_global)]
+    crate::auth_callback::register_protocol()?;
+    Ok(Value::Null)
+}
+
 pub(crate) fn get_boot_diagnostics(
     app: &AppHandle,
     _label: &str,
@@ -301,6 +385,19 @@ pub(crate) fn set_elevated_autostart(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_device_identity_is_stable_and_bounded() {
+        let id = login_device_id(Some("machine-id"), "host");
+        assert_eq!(id.len(), 32);
+        assert!(id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(id, login_device_id(Some("machine-id"), "other-host"));
+        assert_ne!(id, login_device_id(Some("another-id"), "host"));
+        assert_eq!(login_device_id(None, "host"), login_device_id(None, "host"));
+        assert_eq!(login_device_name("  my host  "), "my host");
+        assert_eq!(login_device_name(""), "Linux");
+        assert_eq!(login_device_name(&"x".repeat(40)).len(), 32);
+    }
 
     #[test]
     fn diagnostics_accept_only_official_https_hosts() {

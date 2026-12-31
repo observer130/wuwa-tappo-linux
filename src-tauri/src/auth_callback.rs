@@ -18,6 +18,9 @@ use std::{
 };
 use tauri::{Emitter, Manager};
 
+const AUTH_ID: &str = "wuwa-tappo-global-auth.desktop";
+const AUTH_MIME: &str = "x-scheme-handler/wuwa-buddy";
+
 const LIMIT: usize = 8192;
 const TIMEOUT: Duration = Duration::from_secs(1);
 const TTL: Duration = Duration::from_secs(900);
@@ -232,10 +235,134 @@ pub fn plugin(listener: UnixListener) -> tauri::plugin::TauriPlugin<tauri::Wry> 
         .build()
 }
 
+fn applications_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|value| !value.is_empty())
+                .map(|home| PathBuf::from(home).join(".local/share"))
+        })?;
+    Some(base.join("applications"))
+}
+
+fn checked_executable() -> Result<String, String> {
+    let executable = std::env::current_exe()
+        .map_err(|error| format!("Could not resolve the application path: {error}"))?;
+    let text = executable
+        .to_str()
+        .ok_or_else(|| "Unsupported desktop entry path.".to_owned())?;
+    if text.is_empty()
+        || text.chars().any(|character| {
+            character.is_control() || matches!(character, '%' | '"' | '$' | '`' | '\\')
+        })
+    {
+        return Err("Unsupported desktop entry path.".into());
+    }
+    Ok(text.to_owned())
+}
+
+fn desktop_entry(executable: &str) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName=Wuwa Tappo GLOBAL Login\nExec=\"{executable}\" --auth-callback %u\nMimeType={AUTH_MIME};\nTerminal=false\nNoDisplay=true\n"
+    )
+}
+
+fn xdg_mime_query() -> Result<String, String> {
+    let output = Command::new("xdg-mime")
+        .args(["query", "default", AUTH_MIME])
+        .output()
+        .map_err(|_| {
+            "Install desktop-file-utils and xdg-utils for GLOBAL browser login.".to_owned()
+        })?;
+    if !output.status.success() {
+        return Ok(String::new());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn ensure_desktop_handler() -> Result<(), String> {
+    let current = xdg_mime_query()?;
+    if !current.is_empty() && current != AUTH_ID {
+        return Err(
+            "Another application handles wuwa-buddy. Check your desktop defaults first.".into(),
+        );
+    }
+    let directory = applications_dir()
+        .ok_or_else(|| "Cannot determine the desktop applications directory.".to_owned())?;
+    let entry_path = directory.join(AUTH_ID);
+    let executable = checked_executable()?;
+    let entry = desktop_entry(&executable);
+    let existing = fs::read_to_string(&entry_path).ok();
+    if existing.as_deref() != Some(entry.as_str()) {
+        fs::create_dir_all(&directory)
+            .map_err(|error| format!("Could not create desktop applications directory: {error}"))?;
+        let mut temporary = tempfile::Builder::new()
+            .prefix(".wuwa-auth.")
+            .tempfile_in(&directory)
+            .map_err(|error| format!("Could not write login handler: {error}"))?;
+        temporary
+            .write_all(entry.as_bytes())
+            .map_err(|error| format!("Could not write login handler: {error}"))?;
+        temporary
+            .as_file()
+            .sync_all()
+            .map_err(|error| format!("Could not flush login handler: {error}"))?;
+        temporary
+            .persist(&entry_path)
+            .map_err(|error| format!("Could not install login handler: {}", error.error))?;
+        let status = Command::new("update-desktop-database")
+            .arg(&directory)
+            .status()
+            .map_err(|_| {
+                "Install desktop-file-utils and xdg-utils for GLOBAL browser login.".to_owned()
+            })?;
+        if !status.success() {
+            return Err("Could not update the desktop database for GLOBAL browser login.".into());
+        }
+    }
+    if current != AUTH_ID {
+        let status = Command::new("xdg-mime")
+            .args(["default", AUTH_ID, AUTH_MIME])
+            .status()
+            .map_err(|_| {
+                "Install desktop-file-utils and xdg-utils for GLOBAL browser login.".to_owned()
+            })?;
+        if !status.success() {
+            return Err("Could not select the GLOBAL browser login handler.".into());
+        }
+        if xdg_mime_query()? != AUTH_ID {
+            return Err(
+                "Select Wuwa Tappo GLOBAL Login for wuwa-buddy in desktop settings.".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Called before the official frontend opens the browser login page. It keeps
+/// the per-user desktop handler pointed at this executable and preserves
+/// another application's handler instead of taking the scheme over.
+pub fn register_protocol() -> Result<(), String> {
+    ensure_desktop_handler()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     const GOOD: &str = "wuwa-buddy://auth/callback?state=s&access_token=a%2Bb%3D&cuid=c";
+    #[test]
+    fn registration_desktop_entry_quotes_the_handler_path() {
+        let entry = desktop_entry("/opt/Wuwa Tappo/wuwatappo-global-linux");
+        assert!(entry.starts_with("[Desktop Entry]\nType=Application\n"));
+        assert!(
+            entry.contains("Exec=\"/opt/Wuwa Tappo/wuwatappo-global-linux\" --auth-callback %u\n")
+        );
+        assert!(entry.contains("MimeType=x-scheme-handler/wuwa-buddy;\n"));
+        assert!(entry.ends_with("NoDisplay=true\n"));
+    }
     #[test]
     fn exact_callback_only() {
         assert!(valid(GOOD));

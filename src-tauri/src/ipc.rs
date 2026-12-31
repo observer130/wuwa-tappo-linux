@@ -21,6 +21,7 @@ use tauri::{ipc::Invoke, AppHandle};
 pub(crate) enum Window {
     Main,
     Login,
+    LoginDevices,
     About,
     Panel,
     Update,
@@ -30,9 +31,10 @@ pub(crate) enum Window {
 
 impl Window {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Main,
         Self::Login,
+        Self::LoginDevices,
         Self::About,
         Self::Panel,
         Self::Update,
@@ -44,6 +46,7 @@ impl Window {
         match label.as_bytes() {
             b"main" => Some(Self::Main),
             b"login" => Some(Self::Login),
+            b"login-devices" => Some(Self::LoginDevices),
             b"about" => Some(Self::About),
             b"panel" => Some(Self::Panel),
             b"update" => Some(Self::Update),
@@ -58,6 +61,7 @@ impl Window {
         match self {
             Self::Main => "main",
             Self::Login => "login",
+            Self::LoginDevices => "login-devices",
             Self::About => "about",
             Self::Panel => "panel",
             Self::Update => "update",
@@ -98,6 +102,7 @@ impl WindowScope {
     pub(crate) const PANEL: Self = Self::one(Window::Panel);
     pub(crate) const UPDATE: Self = Self::one(Window::Update);
     pub(crate) const LOGIN: Self = Self::one(Window::Login);
+    pub(crate) const LOGIN_DEVICES: Self = Self::one(Window::LoginDevices);
 
     const fn one(window: Window) -> Self {
         Self {
@@ -283,6 +288,8 @@ ipc_commands! {
     json open_login_window WindowScope::ALL => crate::windows::open_login_window;
     json open_oss_notice_window WindowScope::ALL => crate::windows::open_oss_notice_window;
     json open_update_window WindowScope::ALL => crate::windows::open_update_window;
+    json open_login_devices_window WindowScope::ALL => crate::windows::open_login_devices_window;
+    json set_latest_app_version WindowScope::ALL => crate::windows::set_latest_app_version;
     json resize_login_window_to_content WindowScope::ALL => crate::windows::resize_login_window_to_content;
     json hide_toast_overlay WindowScope::ALL => crate::windows::hide_toast_overlay;
     json is_force_update_locked WindowScope::ALL => crate::windows::is_force_update_locked;
@@ -292,6 +299,8 @@ ipc_commands! {
     json sync_native_menu WindowScope::ALL => crate::windows::sync_native_menu;
     blocking write_app_log WindowScope::ALL => crate::system::write_app_log;
     blocking get_track_os_info WindowScope::ALL => crate::system::get_track_os_info;
+    blocking get_login_device WindowScope::ALL => crate::system::get_login_device;
+    blocking register_overseas_login_protocol WindowScope::ALL => crate::system::register_overseas_login_protocol;
     blocking check_app_update WindowScope::ALL => crate::updater::check;
     tauri load_key_press_count WindowScope::ALL => crate::storage::load_key_press_count;
     tauri save_key_press_count WindowScope::ALL => crate::storage::save_key_press_count;
@@ -316,6 +325,7 @@ ipc_commands! {
     json set_panel_window_collapsed WindowScope::MAIN.or(WindowScope::PANEL) => crate::windows::set_panel_window_collapsed;
     json sync_aux_windows_to_main_monitor WindowScope::MAIN.or(WindowScope::PANEL) => crate::windows::sync_aux_windows_to_main_monitor;
     json sync_main_window_to_current_monitor WindowScope::MAIN.or(WindowScope::PANEL) => crate::windows::sync_main_window_to_current_monitor;
+    json should_close_panel_on_toggle WindowScope::MAIN.or(WindowScope::PANEL) => crate::windows::should_close_panel_on_toggle;
     blocking is_elevated_autostart_enabled WindowScope::MAIN.or(WindowScope::PANEL) => crate::system::is_elevated_autostart_enabled;
     blocking set_elevated_autostart WindowScope::MAIN.or(WindowScope::PANEL) => crate::system::set_elevated_autostart;
 
@@ -326,6 +336,7 @@ ipc_commands! {
     json set_main_force_cursor_ignore WindowScope::MAIN => crate::windows::set_main_force_cursor_ignore;
     json set_main_hit_region WindowScope::MAIN => crate::windows::set_main_hit_region;
     json set_main_skip_taskbar WindowScope::MAIN => crate::windows::set_main_skip_taskbar;
+    json set_main_pet_sleeping WindowScope::MAIN => crate::windows::set_main_pet_sleeping;
     json set_main_swallow_mouse WindowScope::MAIN => crate::windows::set_main_swallow_mouse;
     json set_main_window_content_bounds WindowScope::MAIN => crate::windows::set_main_window_content_bounds;
     json set_native_input_cursor WindowScope::MAIN => crate::windows::set_native_input_cursor;
@@ -337,6 +348,7 @@ ipc_commands! {
 
     // Panel route chunk.
     tauri set_app_shortcuts WindowScope::PANEL => crate::shortcuts::set_app_shortcuts;
+    json get_latest_app_version WindowScope::PANEL => crate::windows::get_latest_app_version;
 
     // Update route chunk.
     json exit_maintenance_app WindowScope::UPDATE => crate::windows::exit_maintenance_app;
@@ -348,9 +360,14 @@ ipc_commands! {
     // quitApp: statically imported by main and panel, dynamically imported by
     // update.
     json exit_app WindowScope::MAIN.or(WindowScope::PANEL).or(WindowScope::UPDATE) => crate::windows::exit_app;
+    json restart_desktop_app WindowScope::MAIN.or(WindowScope::PANEL).or(WindowScope::UPDATE) => crate::windows::restart_app;
 
     // Login modal readiness; the handler also enforces the label itself.
     json login_window_ready WindowScope::LOGIN => crate::windows::login_window_ready;
+
+    // Login device list window.
+    json close_login_devices_window WindowScope::LOGIN_DEVICES => crate::windows::close_login_devices_window;
+    json get_login_devices_snapshot WindowScope::LOGIN_DEVICES => crate::windows::get_login_devices_snapshot;
 
     // WebSocket bridge; matches `socket::validate_caller`.
     tauri native_ws_connect WindowScope::MAIN.or(WindowScope::PANEL).or(WindowScope::LOGIN) => crate::socket::native_ws_connect;
@@ -447,8 +464,8 @@ mod tests {
         assert_eq!(official, global, "regional runtime command sets diverged");
         assert_eq!(
             official.len(),
-            58,
-            "expected 58 official application-runtime commands"
+            68,
+            "expected 68 official application-runtime commands"
         );
 
         let registered: BTreeSet<&str> = COMMANDS.iter().map(|command| command.name).collect();
@@ -546,6 +563,14 @@ mod tests {
         assert!(allows("native_ws_connect", "panel"));
         assert!(allows("native_ws_connect", "login"));
         assert!(!allows("native_ws_connect", "update"));
+        assert!(allows("get_login_devices_snapshot", "login-devices"));
+        assert!(!allows("get_login_devices_snapshot", "main"));
+        assert!(allows("close_login_devices_window", "login-devices"));
+        assert!(!allows("close_login_devices_window", "login"));
+        assert!(allows("get_latest_app_version", "panel"));
+        assert!(!allows("get_latest_app_version", "main"));
+        assert!(allows("restart_desktop_app", "update"));
+        assert!(!allows("restart_desktop_app", "login"));
         assert!(allows("close_about_window", "toast"));
         assert!(allows("write_app_log", "oss-notice"));
         assert!(allows("load_cumulative_click_count", "about"));
