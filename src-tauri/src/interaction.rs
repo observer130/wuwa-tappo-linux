@@ -63,7 +63,7 @@ pub(crate) struct HitState {
     pub(crate) regions: Arc<[HitRegion]>,
     pub(crate) input_regions: Arc<[HitRegion]>,
     pub(crate) window_passthrough: bool,
-    /// Official 1.0.6 flag: while a treasure chest is ready in game mode the
+    /// Official chest-only input flag: while a treasure chest is ready in game mode the
     /// frontend narrows `input_regions` to the reward buttons. The XShape must
     /// follow that set even though `window_passthrough` stays false; otherwise
     /// the full pet silhouette keeps swallowing clicks outside the buttons.
@@ -88,7 +88,7 @@ impl HitState {
     /// The region set that drives the main window's XShape.
     ///
     /// `input_regions` is the frontend's input-only set. It is authoritative
-    /// when the window is passthrough or when the official 1.0.6 chest-only
+    /// when the window is passthrough or when the official chest-only input
     /// mode restricts interaction to the reward buttons; otherwise the full
     /// visual `regions` are used.
     pub(crate) fn active_input_regions(&self) -> &[HitRegion] {
