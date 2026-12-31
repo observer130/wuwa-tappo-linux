@@ -8,7 +8,7 @@ The GLOBAL build has been tested with synthetic callbacks on an isolated Linux d
 
 **No GLOBAL account was available for end-to-end testing.** Real browser authorization and return, role selection, UID code delivery and sign-in, session renewal, logout and account recovery after an outage remain unverified. The same applies to account details, inventory, creating or joining rooms, rejoining a live room and server-side count synchronization. A successful transport test alone cannot establish those results.
 
-The login device list, device limit prompt and sleeping-session activation flow use the same account services and have not been verified against a real account either. The native window, snapshot lifecycle and input pause are covered locally; the server-side device state transitions are not.
+The login device list, device limit prompt and sleeping-session activation flow use the same account services and have not been verified against a real account either. The manual [desktop regression checks](building.md#desktop-regression-checks) cover the native window, snapshot lifecycle and sleep behavior; automated tests cover IPC scopes, the login identity payload and contract shapes. The server-side device state transitions are not verified.
 
 ### The browser does not return to GLOBAL
 
@@ -22,7 +22,7 @@ xdg-mime query default x-scheme-handler/wuwa-buddy
 
 The expected result is `wuwa-tappo-global-auth.desktop`.
 
-- **No result** — Install `xdg-utils` and `desktop-file-utils`, then run `./install.sh --register-callback` without sudo. This does not change input permissions. In a source checkout, use `./install.sh --region global --register-callback` after building the release. Check the app log for the registration error shown when browser login starts.
+- **No result** — Install `xdg-utils` and `desktop-file-utils`, then run `./install.sh --register-callback` without sudo. This does not change input permissions. In a source checkout, use `./install.sh --region global --register-callback` after building the release. If browser login fails, check the on-screen error and the app log for an `[AUTH] event=operation_failed ... stage=browser_open` entry; the log records a normalized reason code rather than the native message.
 - **Another app owns the scheme** — Review your desktop's default applications. The installer will not silently change an existing selection. Only accept the browser prompt if it names the expected handler.
 - **The wrong copy opens** — The launcher checks that the user entry points to the current executable, even if the handler name matches. A user entry takes precedence over the deb's system entry. Run `./install.sh --unregister-callback` in the old directory before moving or switching installations. Register again at the new path. Full uninstall removes a matching user entry.
 - **The app is already running** — Exit CN or an older GLOBAL executable. The sender and receiver must be the same Linux user running the same executable. Check access to `/proc` and your private runtime directory. If GLOBAL is hidden, press F9 or open Settings from the tray.
@@ -108,7 +108,7 @@ Some panels wait for sign-in. If sign-in succeeds but subsequent requests lose t
 
 The sign-in flow opens a device-limit window when the account reaches its concurrent device limit, and Settings can open the same list for the current account. The list is a separate `login-devices` window backed by a native in-memory snapshot; closing it clears the snapshot. Use it to sign this device in or to remove another device. Its error messages come from the official frontend.
 
-If another device signs in, the active pet can enter a sleeping session. Click the activation button on the pet to reactivate this device. While sleeping, global keyboard and controller counting is paused, but mouse and pointer events still reach the button. If activation reports an error, check the network and retry from the pet; the frontend owns the activation request.
+If another device signs in, the active pet can enter a sleeping session. Click the activation button on the pet to reactivate this device. While sleeping, global keyboard and controller counting is paused, but mouse and pointer events still reach the button. Entering sleep also hides open Settings, About, OSS notice and login windows; the device list cannot be opened while the session is sleeping. If activation reports an error, check the network and retry from the pet; the frontend owns the activation request.
 
 ## Network diagnostics
 

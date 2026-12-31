@@ -1023,10 +1023,13 @@
           },
           "device_name": {
             "type": "string"
+          },
+          "platform": {
+            "type": "string"
           }
         }
       },
-      "notes": "Stable Linux device identity for the official login request; derived locally from the machine id and hostname, never logged."
+      "notes": "Stable Linux device identity for the official login request; the platform is the Rust target OS name. Derived locally from the machine id and hostname, never logged."
     },
     {
       "name": "get_login_devices_snapshot",
@@ -2034,7 +2037,7 @@
           }
         }
       },
-      "notes": "Stores the official device-list payload for the login-devices window and emits login-devices-changed when it is refreshed."
+      "notes": "Stores the official device-list payload for the login-devices window and emits login-devices-changed when it is refreshed. Refuses to open while the pet session is sleeping."
     },
     {
       "name": "open_login_window",
@@ -7935,7 +7938,7 @@
           }
         }
       },
-      "notes": "While the device session is sleeping, native key and controller counting events pause; pointer and mouse events still reach the activation button."
+      "notes": "While the device session is sleeping, native key and controller counting events pause; pointer and mouse events still reach the activation button. Entering sleep hides the settings, About, OSS notice and login windows."
     },
     {
       "name": "set_main_skip_taskbar",
