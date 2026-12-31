@@ -29,13 +29,13 @@ The installer adds an entry to your application menu and uses `sudo` if needed t
 ### Sign-in and languages
 
 - **CN** — Open Settings and sign in with your Kuro account or game UID.
-- **GLOBAL** — Choose browser sign-in in the app, then follow the browser prompt to open Wuwa Tappo. The app refreshes the `wuwa-buddy` handler before opening the browser. If the browser still doesn't open the app, run `./install.sh --register-callback` in the extracted folder, or check the [callback settings](docs/troubleshooting.md#the-browser-does-not-return-to-global).
-
-If another device signs in, the pet can enter a sleeping session until you click **Activate** on it. Sign-in prompts and Settings can open the login device list to view or sign out devices; see [device handling](docs/troubleshooting.md#login-device-list-and-sleeping-session).
+- **GLOBAL** — Choose browser sign-in in the app, then follow the browser prompt to open Wuwa Tappo. If the browser still doesn't open the app, run `./install.sh --register-callback` in the extracted folder, or check the [callback settings](docs/troubleshooting.md#the-browser-does-not-return-to-global).
 
 GLOBAL supports English, Traditional Chinese, Japanese, Korean, French, German, Spanish, Portuguese and Thai.
 
 Before using browser sign-in or multiplayer on GLOBAL, read [what's been verified and the known limitations](docs/troubleshooting.md#global-verification).
+
+If another device signs in, the pet can enter a sleeping session until you click **Activate** on it. Sign-in prompts and Settings can open the login device list to view or sign out devices; see [device handling](docs/troubleshooting.md#login-device-list-and-sleeping-session).
 
 ### Desktop controls
 

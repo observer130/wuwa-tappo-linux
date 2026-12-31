@@ -29,13 +29,13 @@
 ### 登录与语言
 
 - **国服** — 打开设置，选择通行证登录或游戏 UID 登录。
-- **国际服** — 在应用中选择浏览器登录，按浏览器提示打开 Wuwa Tappo。应用会在打开浏览器前刷新 `wuwa-buddy` 处理器。如果浏览器仍没有唤起应用，可在解压目录运行 `./install.sh --register-callback`，或检查[回调设置](docs/troubleshooting.md#the-browser-does-not-return-to-global)。
-
-如果另一台设备登录，桌宠可能进入休眠状态，需要点击桌宠上的**激活**按钮恢复本设备。登录流程和设置页都可以打开登录设备列表，用于查看或退出设备；详见[设备处理](docs/troubleshooting.md#login-device-list-and-sleeping-session)。
+- **国际服** — 在应用中选择浏览器登录，按浏览器提示打开 Wuwa Tappo。如果浏览器仍没有唤起应用，可在解压目录运行 `./install.sh --register-callback`，或检查[回调设置](docs/troubleshooting.md#the-browser-does-not-return-to-global)。
 
 国际服支持英语、繁体中文、日语、韩语、法语、德语、西班牙语、葡萄牙语和泰语。
 
 使用国际服浏览器登录或联机前，请阅读[验证范围和已知限制](docs/troubleshooting.md#global-verification)。
+
+如果另一台设备登录，桌宠可能进入休眠状态，需要点击桌宠上的**激活**按钮恢复本设备。登录流程和设置页都可以打开登录设备列表，用于查看或退出设备；详见[设备处理](docs/troubleshooting.md#login-device-list-and-sleeping-session)。
 
 ### 桌面操作
 
