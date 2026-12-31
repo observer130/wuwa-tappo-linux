@@ -80,94 +80,94 @@ test('login tokens survive when WebKitGTK rejects tauri:// cookies', () => {
   assert.throws(() => patchCookieStorage('getCookie=e=>{}'), /cookie helpers changed/);
 });
 
-const CHEST_SOURCE = "function lo(){if(!S.isLoggedIn){Qt.value=0,Zt.value=0,or.value=0,rr.value=0;return}if(!Bn.value)return;const e=Us(),t=performance.now();Qt.value=Wr===null?Fo(S.userInfo?.left_treasure_chest,e):Math.max(0,Wr-t),Zt.value=Yr===null?Fo(S.userInfo?.right_treasure_chest,e):Math.max(0,Yr-t),va(\"left\",Qt.value),va(\"right\",Zt.value)}function wa(e){return is.value?e||Ur.value?!0:D.value:!1}const ba=pe(()=>ya.value===\"right\"?!1:ya.value===\"left\"?wa(!0):wa(co.value)),_a=pe(()=>ya.value===\"left\"?!1:(ya.value===\"right\",wa(uo.value)));";
+const CHEST_SOURCE = "function Jn(){if(!A.isLoggedIn){Kt.value=0,Xt.value=0,Dr.value=0,Fr.value=0;return}if(!Kn.value)return;const e=ii(),t=performance.now();Kt.value=cr===null?Kr(A.userInfo?.left_treasure_chest,e):Math.max(0,cr-t),Xt.value=ur===null?Kr(A.userInfo?.right_treasure_chest,e):Math.max(0,ur-t),xa(\"left\",Kt.value),xa(\"right\",Xt.value)}function Fa(e){return Ts.value?e||ve.value?!0:ue.value:!1}const La=pe(()=>Da.value===\"right\"?!1:Da.value===\"left\"?Fa(!0):Fa(_r.value)),Ba=pe(()=>Da.value===\"left\"?!1:(Da.value===\"right\",Fa(kr.value)));";
 
 test('chest timers are not blocked by activity config readiness', () => {
   const patched = patchChestTimers(CHEST_SOURCE);
-  assert.ok(patched.includes('Bn.value=!0;'));
-  assert.ok(!patched.includes('if(!Bn.value)return;'));
-  assert.ok(patched.includes('!!((S.isLoggedIn&&Ur.value)||is.value&&(e||D.value))'));
-  assert.ok(patched.includes('const ba=pe(()=>S.isLoggedIn&&Ur.value?!0:'));
-  assert.throws(() => patchChestTimers('function lo(){if(!Bn.value)return;}'), /Chest timer or visibility/);
+  assert.ok(patched.includes('Kn.value=!0;'));
+  assert.ok(!patched.includes('if(!Kn.value)return;'));
+  assert.ok(patched.includes('!!((A.isLoggedIn&&ve.value)||Ts.value&&(e||ue.value))'));
+  assert.ok(patched.includes('const La=pe(()=>A.isLoggedIn&&ve.value?!0:'));
+  assert.throws(() => patchChestTimers('function Jn(){if(!Kn.value)return;}'), /Chest timer or visibility/);
 
   const ref = value => ({ value });
   const timerState = {
-    S: { isLoggedIn: true, userInfo: { left_treasure_chest: 111, right_treasure_chest: 222 } },
-    Bn: ref(false),
-    Qt: ref(0),
-    Zt: ref(0),
-    or: ref(0),
-    rr: ref(0),
-    Wr: null,
-    Yr: null,
-    Us: () => 1000,
+    A: { isLoggedIn: true, userInfo: { left_treasure_chest: 111, right_treasure_chest: 222 } },
+    Kn: ref(false),
+    Kt: ref(0),
+    Xt: ref(0),
+    Dr: ref(0),
+    Fr: ref(0),
+    cr: null,
+    ur: null,
+    ii: () => 1000,
     performance: { now: () => 500 },
-    Fo: value => value,
-    va: () => {},
+    Kr: value => value,
+    xa: () => {},
   };
-  const timerSnippet = patched.slice(patched.indexOf('function lo('), patched.indexOf('function wa('));
-  vm.runInNewContext(`${timerSnippet};globalThis.runTimer=lo;`, timerState);
+  const timerSnippet = patched.slice(patched.indexOf('function Jn('), patched.indexOf('function Fa('));
+  vm.runInNewContext(`${timerSnippet};globalThis.runTimer=Jn;`, timerState);
   timerState.runTimer();
-  assert.equal(timerState.Bn.value, true, 'readiness is marked on first computation');
-  assert.equal(timerState.Qt.value, 111, 'left timer falls back to local computation');
-  assert.equal(timerState.Zt.value, 222, 'right timer falls back to local computation');
+  assert.equal(timerState.Kn.value, true, 'readiness is marked on first computation');
+  assert.equal(timerState.Kt.value, 111, 'left timer falls back to local computation');
+  assert.equal(timerState.Xt.value, 222, 'right timer falls back to local computation');
 
-  timerState.S.isLoggedIn = false;
-  timerState.Qt.value = 9;
-  timerState.Zt.value = 9;
+  timerState.A.isLoggedIn = false;
+  timerState.Kt.value = 9;
+  timerState.Xt.value = 9;
   timerState.runTimer();
-  assert.equal(timerState.Qt.value, 0);
-  assert.equal(timerState.Zt.value, 0);
+  assert.equal(timerState.Kt.value, 0);
+  assert.equal(timerState.Xt.value, 0);
 });
 
 test('chest panes follow official visibility rules with port always-show', () => {
   const patched = patchChestTimers(CHEST_SOURCE);
-  const snippet = patched.slice(patched.indexOf('function wa(e)'));
+  const snippet = patched.slice(patched.indexOf('function Fa(e)'));
   const ref = value => ({ value });
   const state = {
-    S: { isLoggedIn: true },
-    is: ref(true),
-    Ur: ref(false),
-    D: ref(false),
-    co: ref(false),
-    uo: ref(false),
-    ya: ref(null),
+    A: { isLoggedIn: true },
+    Ts: ref(true),
+    ve: ref(false),
+    ue: ref(false),
+    _r: ref(false),
+    kr: ref(false),
+    Da: ref(null),
     pe: compute => ({ get value() { return compute(); } }),
   };
-  vm.runInNewContext(`${snippet};globalThis.panes=()=>[ba.value,_a.value];`, state);
+  vm.runInNewContext(`${snippet};globalThis.panes=()=>[La.value,Ba.value];`, state);
   const panesWith = overrides => {
     const values = {
-      isLoggedIn: true, is: true, Ur: false, D: false, co: false, uo: false, ya: null,
+      isLoggedIn: true, Ts: true, ve: false, ue: false, _r: false, kr: false, Da: null,
       ...overrides,
     };
-    state.S.isLoggedIn = values.isLoggedIn;
-    state.is.value = values.is;
-    state.Ur.value = values.Ur;
-    state.D.value = values.D;
-    state.co.value = values.co;
-    state.uo.value = values.uo;
-    state.ya.value = values.ya;
+    state.A.isLoggedIn = values.isLoggedIn;
+    state.Ts.value = values.Ts;
+    state.ve.value = values.ve;
+    state.ue.value = values.ue;
+    state._r.value = values._r;
+    state.kr.value = values.kr;
+    state.Da.value = values.Da;
     return [...state.panes()];
   };
 
   // Official: hovering the pet reveals the countdown panes.
-  assert.deepEqual(panesWith({ D: true }), [true, true]);
+  assert.deepEqual(panesWith({ ue: true }), [true, true]);
   assert.deepEqual(panesWith({}), [false, false]);
   // A ready chest stays visible without hover, on either side.
-  assert.deepEqual(panesWith({ co: true }), [true, false]);
-  assert.deepEqual(panesWith({ uo: true }), [false, true]);
-  assert.deepEqual(panesWith({ co: true, uo: true }), [true, true]);
+  assert.deepEqual(panesWith({ _r: true }), [true, false]);
+  assert.deepEqual(panesWith({ kr: true }), [false, true]);
+  assert.deepEqual(panesWith({ _r: true, kr: true }), [true, true]);
   // The balance gate hides panes even when hovering or a chest is ready.
-  assert.deepEqual(panesWith({ is: false, D: true }), [false, false]);
-  assert.deepEqual(panesWith({ is: false, co: true, uo: true }), [false, false]);
+  assert.deepEqual(panesWith({ Ts: false, ue: true }), [false, false]);
+  assert.deepEqual(panesWith({ Ts: false, _r: true, kr: true }), [false, false]);
   // "Always show chest" bypasses the balance gate when logged in.
-  assert.deepEqual(panesWith({ Ur: true, is: false }), [true, true]);
+  assert.deepEqual(panesWith({ ve: true, Ts: false }), [true, true]);
   // Below 2000 clicks the official view shows only the affordable side.
-  assert.deepEqual(panesWith({ ya: 'right', co: false, uo: true }), [false, true]);
-  assert.deepEqual(panesWith({ ya: 'left', co: true, uo: false }), [true, false]);
+  assert.deepEqual(panesWith({ Da: 'right', _r: false, kr: true }), [false, true]);
+  assert.deepEqual(panesWith({ Da: 'left', _r: true, kr: false }), [true, false]);
   // Logged-out sessions keep the official two-button login prompt.
-  assert.deepEqual(panesWith({ isLoggedIn: false, co: true, uo: true }), [true, true]);
-  assert.deepEqual(panesWith({ isLoggedIn: false, Ur: true, co: true, uo: true }), [true, true]);
+  assert.deepEqual(panesWith({ isLoggedIn: false, _r: true, kr: true }), [true, true]);
+  assert.deepEqual(panesWith({ isLoggedIn: false, ve: true, _r: true, kr: true }), [true, true]);
 });
 
 test('relaunch goes through the native restart command', () => {
@@ -178,50 +178,66 @@ test('relaunch goes through the native restart command', () => {
 });
 
 test('login readiness is reported after the Vue listener is installed', () => {
-  const result = patchLoginReady('function N(n){return o(u,t=>{n(t.payload??{})})}');
-  assert.ok(result.indexOf('await o(u,') < result.indexOf('invoke("login_window_ready")'));
+  const source = 'function listenLoginModalOpen(e){return listen(LOGIN_MODAL_OPEN_EVENT,t=>{e(t.payload??{})})}';
+  const result = patchLoginReady(source);
+  assert.ok(result.indexOf('await listen(LOGIN_MODAL_OPEN_EVENT') < result.indexOf('invoke("login_window_ready")'));
   assert.ok(result.includes('return unlisten'));
+  const global = patchLoginReady(source.replace('listen(LOGIN', 'listen$1(LOGIN'));
+  assert.ok(global.includes('await listen$1(LOGIN_MODAL_OPEN_EVENT'));
   assert.throws(() => patchLoginReady(''), /listener bridge changed/);
+  assert.throws(() => patchLoginReady(`${source}${source}`), /listener bridge changed/);
 });
 
+const SESSION_RESTORE_TEMPLATE = 'function gn(e={}){return ee(),h("infoToken")?L||(L=(async()=>{try{const n=h("infoToken");' + SESSION_RESTORE_SOURCE + '!ce&&n&&h("infoToken")===n&&(ce=!0,await fe(!0)),e.emitLoginSuccess!==!1&&window.dispatchEvent(new CustomEvent("cat-auth-login-success")),!0}catch(n){return e.probeDeviceOnStartup&&Y(n)===12002||(console.error("根据 infoToken 恢复登录态失败:",n),l("auth:session_restore_failed"),a("AUTH","operation_failed",{stage:"session_restore",reason_code:S(n)},"warn")),!1}finally{L=null}})(),L):Promise.resolve(!1)}';
+
 test('session restore retries transport failures but not auth rejections', async () => {
-  const patched = patchSessionRestore(SESSION_RESTORE_SOURCE);
+  const patched = patchSessionRestore(SESSION_RESTORE_TEMPLATE);
   assert.ok(patched.includes('for(let s=0;s<3;s+=1)'));
   assert.ok(patched.includes('r==="network_error"||r==="timeout"'));
-  assert.throws(() => patchSessionRestore('function cn(e={}){}'), /session restore flow changed/);
+  assert.throws(() => patchSessionRestore('function gn(e={}){}'), /session restore flow changed/);
 
-  async function run(failures) {
+  async function run(failures, { probeDeviceOnStartup = false } = {}) {
     const attempts = [];
     const context = {
-      I: null,
-      Z: () => {},
-      P: () => 'token',
-      le: false,
-      Ie: async () => {
-        attempts.push(1);
+      L: null,
+      ce: false,
+      ee: () => {},
+      h: () => 'token',
+      Ie: async options => {
+        attempts.push(options?.probeDeviceOnStartup);
         const failure = failures[attempts.length - 1];
         if (failure) throw { reason: failure };
       },
-      de: async () => {},
+      S: error => error.reason,
+      Y: () => 0,
+      fe: async () => {},
       window: { dispatchEvent: () => {} },
       CustomEvent: class {},
       console: { error: () => {} },
       l: () => {},
-      o: () => {},
-      S: error => error.reason,
+      a: () => {},
       setTimeout: callback => callback(),
       Promise,
       Error,
     };
-    vm.runInNewContext(`${patched};globalThis.bootstrap=cn;`, context);
-    const restored = await context.bootstrap({ emitLoginSuccess: false });
-    return { restored, attempts: attempts.length };
+    vm.runInNewContext(`${patched};globalThis.bootstrap=gn;`, context);
+    const restored = await context.bootstrap({ emitLoginSuccess: false, probeDeviceOnStartup });
+    return { restored, attempts: attempts.length, probes: attempts };
   }
 
-  assert.deepEqual(await run(['network_error', 'network_error']), { restored: true, attempts: 3 });
-  assert.deepEqual(await run(['timeout', 'network_error']), { restored: true, attempts: 3 });
-  assert.deepEqual(await run(['invalid_data']), { restored: false, attempts: 1 });
-  assert.deepEqual(await run(['network_error', 'network_error', 'network_error']), { restored: false, attempts: 3 });
+  const retried = await run(['network_error', 'network_error'], { probeDeviceOnStartup: true });
+  assert.equal(retried.restored, true);
+  assert.equal(retried.attempts, 3);
+  assert.deepEqual(retried.probes, [true, true, true]);
+  const timed = await run(['timeout', 'network_error']);
+  assert.equal(timed.restored, true);
+  assert.equal(timed.attempts, 3);
+  const invalid = await run(['invalid_data']);
+  assert.equal(invalid.restored, false);
+  assert.equal(invalid.attempts, 1);
+  const exhausted = await run(['network_error', 'network_error', 'network_error']);
+  assert.equal(exhausted.restored, false);
+  assert.equal(exhausted.attempts, 3);
 });
 
 test('About identifies the Linux port and relabels the original Windows requirements', () => {
