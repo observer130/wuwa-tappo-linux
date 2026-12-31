@@ -187,6 +187,9 @@ Check each extracted folder for its own binary, lock, scripts, icon, license, bo
 ### Desktop regression checks
 
 - Test GLOBAL callbacks on cold start, with a hidden main window and during listener registration. Check cancellation, stale state, duplicate delivery, restart and malformed input. Verify log redaction without recording callback contents.
+- Open the login device list from the sign-in limit flow and Settings. Check that only the `login-devices` window can read or close its snapshot, that a refresh updates an already-open window through `login-devices-changed`, and that closing it clears the snapshot.
+- Enter a sleeping device session if test accounts allow it. Verify that pointer and mouse input still activate the pet while key and controller counting is paused, and that the state resets after activation.
+- Confirm that GLOBAL browser login refreshes the user callback entry without replacing another application's handler. Check that the settings page updates the latest version from `cat-latest-app-version` and `get_latest_app_version`.
 - Check [language selection](architecture.md#global-language-selection) across restarts, reused windows and tray submenus. Check long translations and font coverage.
 - Verify that an existing CN profile retains shortcuts and per-account counters after an upgrade. Use an isolated copy for write tests.
 - Check positioning and XShape click-through at fractional scales and across displays. Test F7, F8 and F9 without focus, then verify keyboard, mouse and controller counts.
