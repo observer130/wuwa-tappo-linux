@@ -39,15 +39,18 @@ test('GLOBAL auth and About anchors reject missing or duplicate matches', () => 
 });
 
 test('GLOBAL hydration retries transport failures only and stops after logout or token change', async () => {
-  const snippet = patchGlobalAuth(GLOBAL_BIND + ';function restore(){return (async()=>{' + GLOBAL_RESTORE + '})()}').split(';function restore()')[1];
+  const fixture = GLOBAL_BIND + ';function restore(e={}){return (async()=>{try{' + GLOBAL_RESTORE + '!startupRenewAttempted&&t&&getCookie("infoToken")===t&&(startupRenewAttempted=!0,await renewTokenIfNeeded(!0)),e.emitLoginSuccess!==!1&&window.dispatchEvent(new CustomEvent("cat-auth-login-success")),!0}catch(error){return e.probeDeviceOnStartup&&parseApiErrorCode(error)===12002||(console.error("err",error)),!1}finally{}})()}';
+  const snippet = patchGlobalAuth(fixture).split(';function restore(')[1];
   for (const [failure, expected] of [['network_error', 3], ['timeout', 3], [10002, 1], [10003, 1], ['invalid_data', 1], ['logout', 1], ['changed', 1]]) {
     let attempts = 0, token = 'fixture';
     const delays = [];
-    const restore = vm.runInNewContext('(function restore()' + snippet + ')', {
+    const restore = vm.runInNewContext('(function restore(' + snippet + ')', {
       startupRenewAttempted: false, getCookie: () => token,
       hydrateAuthStoreFromCookies: async () => { if (++attempts < 3) throw failure; },
       parseApiErrorCode: e => typeof e === 'number' ? e : null,
       diagnosticErrorCode: e => e === 'invalid_data' ? e : 'network_error',
+      renewTokenIfNeeded: async () => {},
+      window: { dispatchEvent: () => {} }, CustomEvent: class {}, console: { error: () => {} },
       setTimeout(resolve, delay) {
         delays.push(delay);
         if (failure === 'logout') token = '';
@@ -55,8 +58,7 @@ test('GLOBAL hydration retries transport failures only and stops after logout or
         resolve();
       },
     });
-    if (['invalid_data', 10002, 10003].includes(failure)) await assert.rejects(restore(), e => e === failure);
-    else assert.equal(await restore(), expected === 3);
+    assert.equal(await restore(), expected === 3);
     assert.equal(attempts, expected);
     if (expected === 3) assert.deepEqual(delays, [1000, 2000]);
   }
@@ -73,12 +75,13 @@ function browser() {
   };
   const values = new Map();
   const context = {
-    URL, navigator: { languages: [], language: 'zh-CN' },
+    URL, crypto: globalThis.crypto, navigator: { languages: [], language: 'zh-CN' },
     localStorage: { getItem: k => values.get(k), setItem: (k,v) => values.set(k,v), removeItem: k => values.delete(k) },
     getCookie: k => values.get(k), setCookie: (k,v) => values.set(k,v),
     openUrl: url => { context.opened = new URL(url); },
+    invoke$1: async () => {},
   };
-  vm.runInNewContext('const ' + section('APP_LOCALE_STORAGE_KEY=', 'const id$9=') +
+  vm.runInNewContext('const ' + section('APP_LOCALE_STORAGE_KEY=', 'const login_devices_title$9=') +
     section('async function getCurrent(){return await invoke("plugin:deep-link|get_current")', 'const KR_SDK_SCRIPT_LOAD_TIMEOUT_MS'), context);
   return context;
 }

@@ -50,25 +50,29 @@ export function patchCookieStorage(source) {
 // sends an out-of-region position, so the panes hide again just like on
 // Windows.
 export function patchChestTimers(source) {
-  const timer = 'function lo(){if(!S.isLoggedIn){Qt.value=0,Zt.value=0,or.value=0,rr.value=0;return}if(!Bn.value)return;';
-  const visibility = 'function wa(e){return is.value?e||Ur.value?!0:D.value:!1}';
-  const panes = 'const ba=pe(()=>ya.value==="right"?!1:ya.value==="left"?wa(!0):wa(co.value)),_a=pe(()=>ya.value==="left"?!1:(ya.value==="right",wa(uo.value)));';
+  const timer = 'function Jn(){if(!A.isLoggedIn){Kt.value=0,Xt.value=0,Dr.value=0,Fr.value=0;return}if(!Kn.value)return;';
+  const visibility = 'function Fa(e){return Ts.value?e||ve.value?!0:ue.value:!1}';
+  const panes = 'const La=pe(()=>Da.value==="right"?!1:Da.value==="left"?Fa(!0):Fa(_r.value)),Ba=pe(()=>Da.value==="left"?!1:(Da.value==="right",Fa(kr.value)));';
   if (source.split(timer).length !== 2 || source.split(visibility).length !== 2 || source.split(panes).length !== 2) {
     throw new Error('Chest timer or visibility code changed; reconcile the frontend before building.');
   }
   return source
-    .replace(timer, 'function lo(){if(!S.isLoggedIn){Qt.value=0,Zt.value=0,or.value=0,rr.value=0;return}Bn.value=!0;')
-    .replace(visibility, 'function wa(e){return !!((S.isLoggedIn&&Ur.value)||is.value&&(e||D.value))}')
-    .replace(panes, 'const ba=pe(()=>S.isLoggedIn&&Ur.value?!0:ya.value==="right"?!1:ya.value==="left"?wa(!0):wa(co.value)),_a=pe(()=>S.isLoggedIn&&Ur.value?!0:ya.value==="left"?!1:(ya.value==="right",wa(uo.value)));');
+    .replace(timer, 'function Jn(){if(!A.isLoggedIn){Kt.value=0,Xt.value=0,Dr.value=0,Fr.value=0;return}Kn.value=!0;')
+    .replace(visibility, 'function Fa(e){return !!((A.isLoggedIn&&ve.value)||Ts.value&&(e||ue.value))}')
+    .replace(panes, 'const La=pe(()=>A.isLoggedIn&&ve.value?!0:Da.value==="right"?!1:Da.value==="left"?Fa(!0):Fa(_r.value)),Ba=pe(()=>A.isLoggedIn&&ve.value?!0:Da.value==="left"?!1:(Da.value==="right",Fa(kr.value)));');
 }
 
 export function patchLoginReady(source) {
-  const original = 'function N(n){return o(u,t=>{n(t.payload??{})})}';
-  const replacement = 'async function N(n){const unlisten=await o(u,t=>{n(t.payload??{})});await window.__TAURI_INTERNALS__.invoke("login_window_ready");return unlisten}';
-  if (source.split(original).length !== 2) {
+  const variants = [
+    ['listen', 'function listenLoginModalOpen(e){return listen(LOGIN_MODAL_OPEN_EVENT,t=>{e(t.payload??{})})}'],
+    ['listen$1', 'function listenLoginModalOpen(e){return listen$1(LOGIN_MODAL_OPEN_EVENT,t=>{e(t.payload??{})})}'],
+  ].filter(([, anchor]) => source.split(anchor).length === 2);
+  if (variants.length !== 1) {
     throw new Error('Original login listener bridge changed; reconcile login readiness before building.');
   }
-  return source.replace(original, replacement);
+  const [listen, anchor] = variants[0];
+  const replacement = `async function listenLoginModalOpen(e){const unlisten=await ${listen}(LOGIN_MODAL_OPEN_EVENT,t=>{e(t.payload??{})});await window.__TAURI_INTERNALS__.invoke("login_window_ready");return unlisten}`;
+  return source.replace(anchor, replacement);
 }
 
 export const RELAUNCH_SOURCE = 'async function relaunch(){await invoke("plugin:process|restart")}';
@@ -89,7 +93,7 @@ export function patchRelaunch(source, region = 'cn') {
   return source.replace(anchor, () => anchor.replace('plugin:process|restart', 'restart_app'));
 }
 
-export const SESSION_RESTORE_SOURCE = 'function cn(e={}){return Z(),P("infoToken")?I||(I=(async()=>{try{const n=P("infoToken");return await Ie(),!le&&n&&P("infoToken")===n&&(le=!0,await de(!0)),e.emitLoginSuccess!==!1&&window.dispatchEvent(new CustomEvent("cat-auth-login-success")),!0}catch(n){return console.error("根据 infoToken 恢复登录态失败:",n),l("auth:session_restore_failed"),o("AUTH","operation_failed",{stage:"session_restore",reason_code:S(n)},"warn"),!1}finally{I=null}})(),I):Promise.resolve(!1)}';
+export const SESSION_RESTORE_SOURCE = 'return await Ie({probeDeviceOnStartup:e.probeDeviceOnStartup}),';
 
 // A cold start can race the network coming up. The official code treats every
 // `user/me` failure as "no saved login", so a transient DNS/connect error hides
@@ -99,7 +103,7 @@ export function patchSessionRestore(source) {
   if (source.split(SESSION_RESTORE_SOURCE).length !== 2) {
     throw new Error('Original session restore flow changed; reconcile auth retry before building.');
   }
-  const replacement = 'function cn(e={}){return Z(),P("infoToken")?I||(I=(async()=>{try{const n=P("infoToken");for(let s=0;s<3;s+=1){try{await Ie();break}catch(i){const r=S(i);if(s<2&&(r==="network_error"||r==="timeout")){await new Promise(o=>setTimeout(o,1e3*(s+1)));continue}throw i}}return!le&&n&&P("infoToken")===n&&(le=!0,await de(!0)),e.emitLoginSuccess!==!1&&window.dispatchEvent(new CustomEvent("cat-auth-login-success")),!0}catch(n){return console.error("根据 infoToken 恢复登录态失败:",n),l("auth:session_restore_failed"),o("AUTH","operation_failed",{stage:"session_restore",reason_code:S(n)},"warn"),!1}finally{I=null}})(),I):Promise.resolve(!1)}';
+  const replacement = 'for(let s=0;s<3;s+=1){try{await Ie({probeDeviceOnStartup:e.probeDeviceOnStartup});break}catch(i){const r=S(i);if(s<2&&(r==="network_error"||r==="timeout")){await new Promise(o=>setTimeout(o,1e3*(s+1)));continue}throw i}}return ';
   return source.replace(SESSION_RESTORE_SOURCE, replacement);
 }
 
@@ -122,13 +126,15 @@ export function patchAbout(source, region = 'cn') {
   }
   const [remote, computed] = remotes[0];
   if (region === 'global') {
-    if (source.split('s=f(()=>String(C.value))').length !== 2) throw new Error('GLOBAL About locale changed');
+    const locales = [...source.matchAll(/\b([$\w]+)=[$\w]+\(\(\)=>String\(C\.value\)\)/g)];
+    if (locales.length !== 1) throw new Error('GLOBAL About locale changed');
+    const [locale] = locales[0].slice(1);
     const banner = `<section class="about-section" ${scope}><h2 ${scope}>Wuwa Tappo GLOBAL Linux</h2><p ${scope}>`;
     return source.replace(heading, `<h3 ${scope}>Windows</h3>`)
       .replace(remote, `t=${computed}(()=>{
         const labels=${JSON.stringify(GLOBAL_PORT_LABELS)};
         const html=k("about_content")?String(v("about_content")).trim():"";
-        return ${JSON.stringify(banner)}+(labels[s.value]||labels.en)+"</p></section>"+html.replace("系统配置","Windows")
+        return ${JSON.stringify(banner)}+(labels[${locale}.value]||labels.en)+"</p></section>"+html.replace("系统配置","Windows")
       })`);
   }
   const info = `<h2 ${scope}>Linux 社区移植版</h2><p ${scope}>Wuwa Tappo CN Linux · 非官方移植 ·</p>`;
@@ -193,7 +199,7 @@ export function patchMainTitle(source, productName) {
 }
 
 export const GLOBAL_BIND = 'bound=!0;try{const t=await getCurrent();t?.length&&handleRawUrls(t)}catch(t){console.warn("[overseas-auth] getCurrent failed:",t)}try{unlisten=await onOpenUrl(t=>{handleRawUrls(t)})}';
-export const GLOBAL_RESTORE = 'const t=getCookie("infoToken");return await hydrateAuthStoreFromCookies(),!startupRenewAttempted&&t&&getCookie("infoToken")===t';
+export const GLOBAL_RESTORE = 'const t=getCookie("infoToken");return await hydrateAuthStoreFromCookies({probeDeviceOnStartup:e.probeDeviceOnStartup}),';
 
 export function patchGlobalAuth(source) {
   for (const anchor of [GLOBAL_BIND, GLOBAL_RESTORE]) {
@@ -211,13 +217,16 @@ export function patchGlobalAuth(source) {
     .replace(GLOBAL_RESTORE, `const t=getCookie("infoToken");
       for(let attempt=0;;attempt++){
         if(!t||getCookie("infoToken")!==t)return false;
-        try {await hydrateAuthStoreFromCookies();break}
-        catch(error){
+        try {
+          await hydrateAuthStoreFromCookies({probeDeviceOnStartup:e.probeDeviceOnStartup});
+          if(getCookie("infoToken")!==t)return false;
+          break;
+        } catch(error){
           if(attempt>=2||parseApiErrorCode(error)!=null||!["network_error","timeout"].includes(diagnosticErrorCode(error)))throw error;
           await new Promise(resolve=>setTimeout(resolve,1000*(attempt+1)));
         }
       }
-      return !startupRenewAttempted&&t&&getCookie("infoToken")===t`);
+      return `);
 }
 
 // The official diagnostics also fetch resources after a native rejection.
@@ -225,21 +234,21 @@ export function patchGlobalAuth(source) {
 export function patchNetworkDiagnostics(source, config) {
   const api = new URL(config.configUrl).origin;
   const host = 'const n=new URL(t.data.assets_host.trim());return n.protocol!=="https:"||n.username||n.password||n.port&&n.port!=="443"?void 0:safeUrl(n.href)';
-  const fetch = 'const g=await fetch(n,{signal:r.signal,cache:"no-store",credentials:"omit",headers:t==="api"&&PRE_RELEASE_ENABLED?';
+  const fetch = 'const g=await fetch(n,{signal:i.signal,cache:"no-store",credentials:"omit",headers:t==="api"&&PRE_RELEASE_ENABLED?';
   for (const anchor of [host, fetch, `ApiHost="${api}"`, `function fallbackResourceUrl(){return"${config.pointerUrl}"}`]) {
     if (source.split(anchor).length !== 2) throw new Error('Regional diagnostic anchor changed or duplicated');
   }
   return source.replace(host, `const origin="${config.assetsOrigin}";
     return [origin,origin+"/",origin+":443",origin+":443/"].includes(t.data.assets_host)?origin:void 0`)
-    .replace(fetch, fetch.replace('signal:r.signal', 'redirect:"error",signal:r.signal'));
+    .replace(fetch, fetch.replace('signal:i.signal', 'redirect:"error",signal:i.signal'));
 }
 
 export function verifySocketTarget(modules, config) {
   const origin = new URL(config.configUrl).origin;
   const anchors = [
-    `function dw(o){if(o)return o;const a="${origin}".trim();return a||""}`,
-    'const D=dw(o.wsUrl),J=cn("infoToken"),ae=o.socketPath??"/socket.io"',
-    'path:ae,transports:["websocket"],upgrade:!1,query:fe,forceNew:!0',
+    `function i0(r){if(r)return r;const a="${origin}".trim();return a||""}`,
+    'const B=i0(r.wsUrl),j=We("infoToken"),re=r.socketPath??"/socket.io"',
+    'Yw(B,{path:re,transports:["websocket"],upgrade:!1,query:ve,forceNew:!0,timeout:1e4,reconnection:!1})',
   ];
   const matches = [...modules].filter(source => source.includes(anchors[1]));
   if (matches.length !== 1 || anchors.some(anchor => matches[0].split(anchor).length !== 2)) {
@@ -249,12 +258,12 @@ export function verifySocketTarget(modules, config) {
 
 // The official Windows host pointer must never choose the Linux update source.
 // The native install waits for startup confirmation and owns the lock handoff.
-export const UPDATE_SOURCE = 'const r=await resolveUpdaterLatestJsonUrl();if(!r)return cachedUpdate=null,logDiagnostic("UPDATE","check_skipped",{reason_code:"missing_assets_host",interactive:t,network_status:networkSnapshot.value.status},t?"warn":"info"),e?.interactive?{kind:"error",message:i18n.global.t("update_source_not_ready")}:{kind:"none",currentVersion:o};s="native_manifest_check";';
+export const UPDATE_SOURCE = 'const i=await resolveUpdaterLatestJsonUrl();if(!i)return cachedUpdate=null,logDiagnostic("UPDATE","check_skipped",{reason_code:"missing_assets_host",interactive:t,network_status:networkSnapshot.value.status},t?"warn":"info"),e?.interactive?{kind:"error",message:i18n.global.t("update_source_not_ready")}:{kind:"none",currentVersion:o};s="native_manifest_check";';
 export const UPDATE_INSTALL = 'await requestPersistClicksBeforeExit(),await requestDisconnectSocketBeforeExit(),await s.install(),await relaunch()';
 export function patchUpdater(source) {
   for (const anchor of [UPDATE_SOURCE, UPDATE_INSTALL]) {
     if (source.split(anchor).length !== 2) throw new Error('Official update flow changed');
   }
-  return source.replace(UPDATE_SOURCE, 'const r="https://api.github.com/repos/observer130/wuwa-tappo-linux/releases/latest";s="native_manifest_check";')
+  return source.replace(UPDATE_SOURCE, 'const i="https://api.github.com/repos/observer130/wuwa-tappo-linux/releases/latest";s="native_manifest_check";')
     .replace(UPDATE_INSTALL, UPDATE_INSTALL.replace(',await relaunch()', ''));
 }
